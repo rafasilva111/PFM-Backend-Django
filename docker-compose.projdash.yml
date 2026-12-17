@@ -1,0 +1,133 @@
+# PFM-Backend-Django under ProjDashboard (in ~/ProjDashboard/sub_projects/PFM-Backend-Django
+# on the server).
+#
+# The same stack as docker-compose.prod.yaml, shaped to share one server with other
+# projects. Keep the two files in step: a service or volume added there belongs here
+# too. The differences:
+#   - served under /pfm (URL_PREFIX); ProjDashboard's nginx forwards
+#     http://<server>/pfm/... to pfm-web:8000 with the full path, WebSockets included;
+#   - no nginx of its own and no published ports: only the proxy reaches the site,
+#     and Postgres, Redis and RabbitMQ stay private to this stack;
+#   - no fixed container_name: compose names them <project>-<service>-1, so they
+#     cannot clash with another project's postgres/redis/django;
+#   - web joins the external `projdash` network (created by ProjDashboard) as pfm-web;
+#   - no flower (it would need a route of its own).
+#
+# The rest of the settings come from .env (SECRET_KEY, POSTGRES_*, ...): see
+# .env.dev.docker. The hosts below are this stack's service names.
+#
+#   docker compose -f docker-compose.projdash.yml up -d --build
+
+x-env: &stack-env
+  TZ: Europe/Lisbon
+  POSTGRES_HOST: postgresql
+  POSTGRES_PORT: "5432"
+  RABBITMQ_BROKER_URL: rabbitmq:5672
+  REDIS_BROKER_URL: redis:6379
+
+services:
+  rabbitmq:
+    image: rabbitmq:3-management
+    restart: unless-stopped
+    environment:
+      TZ: Europe/Lisbon
+
+  postgresql:
+    image: postgres:13
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      TZ: Europe/Lisbon
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:5.0
+    restart: unless-stopped
+    environment:
+      TZ: Europe/Lisbon
+
+  web:
+    build:
+      context: .
+      dockerfile: ./DockerFiles/Dockerfile-Django
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      <<: *stack-env
+      URL_PREFIX: /pfm
+      # The alias below: ProjDashboard's proxy and health check use it as Host.
+      DJANGO_ALLOWED_HOSTS: "pfm-web,${PFM_PUBLIC_HOST:-localhost}"
+      DJANGO_USE_X_FORWARDED_PROTO: "1"
+    # The checkout is mounted over /app (as in docker-compose.prod.yaml), which
+    # hides the static files built into the image: collect them on start.
+    command: >
+      sh -c "python manage.py migrate --noinput &&
+             python manage.py collectstatic --noinput &&
+             gunicorn config.asgi:application --bind 0.0.0.0:8000 -k uvicorn.workers.UvicornWorker -w 1"
+    volumes:
+      - .:/app
+    working_dir: /app
+    depends_on:
+      postgresql:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_started
+      redis:
+        condition: service_started
+    networks:
+      default:
+      projdash:
+        # The same name whatever the compose project is called: ProjDashboard
+        # points the route and the health URL at pfm-web:8000.
+        aliases: [pfm-web]
+
+  celery-worker:
+    build:
+      context: .
+      dockerfile: ./DockerFiles/Dockerfile-Celery-Worker
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      <<: *stack-env
+      URL_PREFIX: /pfm
+    command: celery -A config.celery worker --loglevel=INFO --concurrency=4
+    volumes:
+      - .:/app
+    working_dir: /app
+    depends_on:
+      - rabbitmq
+      - postgresql
+
+  celery-beat:
+    build:
+      context: .
+      dockerfile: ./DockerFiles/Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      <<: *stack-env
+      URL_PREFIX: /pfm
+    command: celery -A config.celery beat --loglevel=info --scheduler django_celery_beat.schedulers:DatabaseScheduler
+    volumes:
+      - .:/app
+    working_dir: /app
+    depends_on:
+      - rabbitmq
+      - celery-worker
+
+networks:
+  projdash:
+    external: true
+
+volumes:
+  postgres_data:

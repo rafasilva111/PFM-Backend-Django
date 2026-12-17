@@ -11,10 +11,12 @@ https://docs.djangoproject.com/en/5.0/ref/settings/
 """
 import os
 import random
+import re
 import string
 from pathlib import Path
 from datetime import timedelta
 
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 from .template import  THEME_LAYOUT_DIR, THEME_VARIABLES
@@ -54,6 +56,39 @@ CSRF_TRUSTED_ORIGINS = [
     f"https://{os.environ.get('ALLOWED_IP', None)}",
     "http://192.168.1.81"
     ]
+
+# Extra hosts and origins from the environment (comma separated), e.g. the
+# ProjDashboard alias and server address in docker-compose.projdash.yml.
+ALLOWED_HOSTS += [h.strip() for h in os.environ.get("DJANGO_ALLOWED_HOSTS", "").split(",") if h.strip()]
+CSRF_TRUSTED_ORIGINS += [
+    o.strip() for o in os.environ.get("DJANGO_CSRF_TRUSTED_ORIGINS", "").split(",") if o.strip()
+]
+
+# --- Serving under a path prefix (ProjDashboard) -----------------------------
+# URL_PREFIX=/pfm serves the whole site under /pfm/ behind the ProjDashboard
+# proxy (docker-compose.projdash.yml), which forwards the full path. Unset (the
+# default): the site lives at / exactly as before.
+#
+# FORCE_SCRIPT_NAME makes Django strip the prefix from requests (ASGI) and add
+# it to reverse() and {% url %}; the relative STATIC_URL gets it too;
+# config/asgi.py sets the ASGI root_path so the WebSocket routes still match.
+# The cookie names and paths carry the prefix, so the other projects on the
+# same host never send this site a session cookie of theirs.
+URL_PREFIX = os.environ.get("URL_PREFIX", "").rstrip("/")
+if URL_PREFIX and not re.fullmatch(r"/[A-Za-z0-9][A-Za-z0-9_-]*", URL_PREFIX):
+    raise ImproperlyConfigured(f"URL_PREFIX={URL_PREFIX!r}: use a single path segment such as /pfm.")
+FORCE_SCRIPT_NAME = URL_PREFIX or None
+if URL_PREFIX:
+    _cookie_prefix = URL_PREFIX.lstrip("/") + "_"
+    SESSION_COOKIE_PATH = f"{URL_PREFIX}/"
+    CSRF_COOKIE_PATH = f"{URL_PREFIX}/"
+    SESSION_COOKIE_NAME = f"{_cookie_prefix}sessionid"
+    CSRF_COOKIE_NAME = f"{_cookie_prefix}csrftoken"
+
+# Behind a proxy that terminates HTTPS and sets X-Forwarded-Proto itself
+# (ProjDashboard's nginx), so request.is_secure() is right.
+if os.environ.get("DJANGO_USE_X_FORWARDED_PROTO", "") in ("1", "true", "True"):
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 
 
@@ -210,7 +245,8 @@ USE_TZ = True
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/5.0/howto/static-files/
 
-STATIC_URL = "/static/"
+# Relative, so it carries URL_PREFIX ("/static/" when there is none).
+STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
 

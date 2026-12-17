@@ -245,8 +245,15 @@ USE_TZ = True
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/5.0/howto/static-files/
 
-# Relative, so it carries URL_PREFIX ("/static/" when there is none).
-STATIC_URL = "static/"
+# Carries URL_PREFIX ("/static/" when there is none). Spelled out, not left
+# relative: Django adds the script prefix to a relative STATIC_URL only once,
+# when the setting is first read, which can be before any request set it.
+STATIC_URL = f"{URL_PREFIX}/static/"
+# WhiteNoise matches the path Django has already stripped of FORCE_SCRIPT_NAME.
+# Said explicitly: it would strip the prefix itself only if the script prefix
+# were set when it starts, which the ASGI server does not do.
+if URL_PREFIX:
+    WHITENOISE_STATIC_PREFIX = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
 

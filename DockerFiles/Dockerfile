@@ -33,6 +33,9 @@ RUN mkdir -p logs staticfiles apps/etl_app/logs \
         apps/etl_app/etl/transform/ingredient/continente/dbs \
     && chown -R app:app logs staticfiles apps/etl_app/logs apps/etl_app/etl
 
+# Sets the app up first when RUN_SETUP=1, then runs the CMD.
+ENTRYPOINT ["sh", "/app/DockerFiles/entrypoint.sh"]
+
 # ---------------------------------------------------------------------------
 FROM base AS web
 

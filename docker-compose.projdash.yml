@@ -10,7 +10,9 @@
 #   - no nginx of its own and no published ports: only the proxy reaches the
 #     site; Postgres, RabbitMQ and Redis stay on this stack's private network;
 #   - static files are served by WhiteNoise from the web image (no shared
-#     static volume, so migrate does not collectstatic);
+#     static volume, so nothing runs collectstatic at start);
+#   - no migrate service: django sets the app up itself before serving
+#     (RUN_SETUP, DockerFiles/entrypoint.sh) and the workers wait for it;
 #   - no fixed container_name or network name: compose names them
 #     <project>-<service>-1 and <project>_default, so they cannot clash with
 #     another project's postgresql/redis/django;
@@ -55,15 +57,19 @@ x-web: &web
     target: web
   image: goodbites-web
 
-x-depends: &app-depends
+x-depends: &base-depends
   postgresql:
     condition: service_healthy
   rabbitmq:
     condition: service_healthy
   redis:
     condition: service_healthy
-  migrate:
-    condition: service_completed_successfully
+
+# Workers start once django is healthy: the database is then migrated and set up.
+x-worker-depends: &worker-depends
+  <<: *base-depends
+  django:
+    condition: service_healthy
 
 services:
   postgresql:
@@ -105,21 +111,12 @@ services:
       retries: 10
     restart: unless-stopped
 
-  # One-shot: apply migrations and refresh permission groups, then exit.
-  migrate:
-    <<: [*web, *app]
-    command: ["sh", "-c", "python manage.py migrate --noinput && python manage.py create_groups"]
-    volumes:
-      - ./apps/common/secrets:/app/apps/common/secrets:ro
-    depends_on:
-      postgresql:
-        condition: service_healthy
-    restart: "no"
-
   django:
     <<: [*web, *app]
     environment:
       <<: *app-env
+      # Migrate and create the default data before serving.
+      RUN_SETUP: "1"
       # The .env hosts plus the alias below, which ProjDashboard's proxy and
       # health check use as Host when they call this container directly, and
       # localhost for the image's own HEALTHCHECK.
@@ -128,7 +125,10 @@ services:
       # host; the health check calls http://pfm-web:8000/pfm/ directly.
       SECURE_SSL_REDIRECT: "0"
       SECURE_HSTS_SECONDS: "0"
-    depends_on: *app-depends
+    healthcheck:
+      # The image's check, with time for the setup to finish first.
+      start_period: 180s
+    depends_on: *base-depends
     networks:
       default:
       projdash:
@@ -138,12 +138,12 @@ services:
 
   celery-worker:
     <<: *app
-    depends_on: *app-depends
+    depends_on: *worker-depends
 
   celery-beat:
     <<: *app
     command: ["celery", "-A", "config.celery", "beat", "--loglevel=INFO", "--scheduler", "django_celery_beat.schedulers:DatabaseScheduler"]
-    depends_on: *app-depends
+    depends_on: *worker-depends
 
 networks:
   projdash:

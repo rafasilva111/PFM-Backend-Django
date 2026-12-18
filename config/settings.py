@@ -10,6 +10,7 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/5.0/ref/settings/
 """
 import os
+import re
 from pathlib import Path
 from urllib.parse import quote
 from datetime import timedelta
@@ -60,6 +61,27 @@ ALLOWED_HOSTS += [h for h in (os.environ.get("ALLOWED_URL"), os.environ.get("ALL
 CSRF_TRUSTED_ORIGINS = _env_list(
     "CSRF_TRUSTED_ORIGINS", "https://127.0.0.1,https://localhost,https://goodbites.online"
 )
+
+# --- Serving under a path prefix (ProjDashboard) -----------------------------
+# URL_PREFIX=/pfm serves the whole site under /pfm/ behind the ProjDashboard
+# proxy (docker-compose.projdash.yml), which forwards the full path. Unset (the
+# default): the site lives at / exactly as before.
+#
+# FORCE_SCRIPT_NAME makes Django strip the prefix from requests (ASGI) and add
+# it to reverse() and {% url %}; STATIC_URL carries it below; config/asgi.py
+# sets the ASGI root_path so the WebSocket routes still match. The cookie names
+# and paths carry the prefix, so the other projects on the same host never send
+# this site a session cookie of theirs.
+URL_PREFIX = os.environ.get("URL_PREFIX", "").rstrip("/")
+if URL_PREFIX and not re.fullmatch(r"/[A-Za-z0-9][A-Za-z0-9_-]*", URL_PREFIX):
+    raise ImproperlyConfigured(f"URL_PREFIX={URL_PREFIX!r}: use a single path segment such as /pfm.")
+FORCE_SCRIPT_NAME = URL_PREFIX or None
+if URL_PREFIX:
+    _cookie_prefix = URL_PREFIX.lstrip("/") + "_"
+    SESSION_COOKIE_PATH = f"{URL_PREFIX}/"
+    CSRF_COOKIE_PATH = f"{URL_PREFIX}/"
+    SESSION_COOKIE_NAME = f"{_cookie_prefix}sessionid"
+    CSRF_COOKIE_NAME = f"{_cookie_prefix}csrftoken"
 
 # HTTPS (nginx terminates TLS and forwards X-Forwarded-Proto)
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
@@ -248,7 +270,14 @@ USE_TZ = True
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/5.0/howto/static-files/
 
-STATIC_URL = "/static/"
+# Carries URL_PREFIX ("/static/" when there is none). Spelled out, not left
+# relative: Django adds the script prefix to a relative STATIC_URL only once,
+# when the setting is first read, which can be before any request set it.
+STATIC_URL = f"{URL_PREFIX}/static/"
+# WhiteNoise matches the path Django has already stripped of FORCE_SCRIPT_NAME
+# (the ASGI server never sets the script prefix, so it would not strip it).
+if URL_PREFIX:
+    WHITENOISE_STATIC_PREFIX = "/static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"
 
 
@@ -344,6 +373,14 @@ LOGGING = {
         },
     },
 }
+
+# "Sign in as" from ProjDashboard's vault (apps/user_app/vault_login.py). Needs the
+# key the vault project holds; on by default only in dev.
+VAULT_LOGIN_KEY = os.environ.get("VAULT_LOGIN_KEY", "")
+VAULT_LOGIN_ENABLED = bool(VAULT_LOGIN_KEY) and os.environ.get(
+    "VAULT_LOGIN_ENABLED", "1" if ENVIRONMENT == "dev" else "0"
+) == "1"
+VAULT_LOGIN_MAX_AGE = 60  # seconds
 
 LOGIN_URL = "login"
 

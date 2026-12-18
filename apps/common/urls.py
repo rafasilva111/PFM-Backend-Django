@@ -25,6 +25,7 @@ from apps.common.views import DashboardsView, ReadMeView,TermsAndConditionsView,
 from apps.user_app.views import LoginView,LogoutView,\
     PasswordResetView,PasswordResetDoneView,PasswordResetConfirmView,PasswordResetCompleteView
 from django.views.generic import TemplateView
+from apps.user_app.vault_login import vault_login
 ##
 #   Views 
 #
@@ -60,6 +61,7 @@ urlpatterns = [
     
     path('login', LoginView.as_view(), name="login"),
     path('logout', LogoutView.as_view(), name="logout"), 
+    path('auth/vault-login', vault_login, name="vault_login"),
     
     path('password_reset', PasswordResetView.as_view(), name="password_reset"),
     path('password_reset/done', PasswordResetDoneView.as_view(), name="password_reset_done"),

@@ -1,0 +1,158 @@
+# PFM-Backend-Django under ProjDashboard (in ~/ProjDashboard/sub_projects/PFM-Backend-Django
+# on the server).
+#
+# The same stack as docker-compose.yaml, shaped to share one server with other
+# projects. Keep the two files in step: a service or volume added there belongs
+# here too. The differences:
+#   - served under /pfm (URL_PREFIX); ProjDashboard's nginx forwards
+#     http(s)://<server>/pfm/... to pfm-web:8000 with the full path, WebSockets
+#     included, and owns TLS, the HTTP->HTTPS redirect and HSTS for the host;
+#   - no nginx of its own and no published ports: only the proxy reaches the
+#     site; Postgres, RabbitMQ and Redis stay on this stack's private network;
+#   - static files are served by WhiteNoise from the web image (no shared
+#     static volume, so migrate does not collectstatic);
+#   - no fixed container_name or network name: compose names them
+#     <project>-<service>-1 and <project>_default, so they cannot clash with
+#     another project's postgresql/redis/django;
+#   - django also joins the external `projdash` network (created by
+#     ProjDashboard) as pfm-web;
+#   - no flower (it would need a route of its own).
+#
+# Every service reads .env (see .env.example); the values below override it.
+#
+#   docker compose -f docker-compose.projdash.yml up -d --build
+
+x-app: &app
+  build:
+    context: .
+    dockerfile: DockerFiles/Dockerfile
+    target: worker
+  image: goodbites-worker
+  env_file: .env
+  environment: &app-env
+    TZ: Europe/Lisbon
+    URL_PREFIX: /pfm
+    # Logs to stdout (docker compose logs), not files inside the container.
+    LOG_TO_FILE: "0"
+    # This stack's service names.
+    POSTGRES_HOST: postgresql
+    POSTGRES_PORT: "5432"
+    RABBITMQ_BROKER_URL: rabbitmq:5672
+    REDIS_BROKER_URL: redis:6379
+  restart: unless-stopped
+  volumes:
+    - etl_logs:/app/apps/etl_app/logs
+    - etl_extract_ingredient_dbs:/app/apps/etl_app/etl/extract/ingredient/continente/dbs
+    - etl_extract_recipe_dbs:/app/apps/etl_app/etl/extract/recipe/continente/dbs
+    - etl_transform_recipe_dbs:/app/apps/etl_app/etl/transform/recipe/continente/dbs
+    - etl_transform_ingredient_dbs:/app/apps/etl_app/etl/transform/ingredient/continente/dbs
+    - ./apps/common/secrets:/app/apps/common/secrets:ro
+
+x-web: &web
+  build:
+    context: .
+    dockerfile: DockerFiles/Dockerfile
+    target: web
+  image: goodbites-web
+
+x-depends: &app-depends
+  postgresql:
+    condition: service_healthy
+  rabbitmq:
+    condition: service_healthy
+  redis:
+    condition: service_healthy
+  migrate:
+    condition: service_completed_successfully
+
+services:
+  postgresql:
+    # Django 5.2 needs PostgreSQL 14+. docker-compose.yaml is still on 13 for
+    # its existing data volume; this stack started on 17 with a fresh one.
+    image: postgres:17-bookworm
+    env_file: .env
+    environment:
+      TZ: Europe/Lisbon
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  rabbitmq:
+    image: rabbitmq:4.1-management
+    env_file: .env   # RABBITMQ_DEFAULT_USER / RABBITMQ_DEFAULT_PASS create the user
+    environment:
+      TZ: Europe/Lisbon
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["sh", "-c", "exec redis-server --requirepass \"$${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}\""]
+    env_file: .env
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$${REDIS_PASSWORD}\" redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # One-shot: apply migrations and refresh permission groups, then exit.
+  migrate:
+    <<: [*web, *app]
+    command: ["sh", "-c", "python manage.py migrate --noinput && python manage.py create_groups"]
+    volumes:
+      - ./apps/common/secrets:/app/apps/common/secrets:ro
+    depends_on:
+      postgresql:
+        condition: service_healthy
+    restart: "no"
+
+  django:
+    <<: [*web, *app]
+    environment:
+      <<: *app-env
+      # The .env hosts plus the alias below, which ProjDashboard's proxy and
+      # health check use as Host when they call this container directly, and
+      # localhost for the image's own HEALTHCHECK.
+      ALLOWED_HOSTS: "${ALLOWED_HOSTS:-127.0.0.1},localhost,pfm-web"
+      # ProjDashboard's nginx redirects to HTTPS and sets HSTS for the whole
+      # host; the health check calls http://pfm-web:8000/pfm/ directly.
+      SECURE_SSL_REDIRECT: "0"
+      SECURE_HSTS_SECONDS: "0"
+    depends_on: *app-depends
+    networks:
+      default:
+      projdash:
+        # The same name whatever the compose project is called: ProjDashboard
+        # points the route and the health URL at pfm-web:8000.
+        aliases: [pfm-web]
+
+  celery-worker:
+    <<: *app
+    depends_on: *app-depends
+
+  celery-beat:
+    <<: *app
+    command: ["celery", "-A", "config.celery", "beat", "--loglevel=INFO", "--scheduler", "django_celery_beat.schedulers:DatabaseScheduler"]
+    depends_on: *app-depends
+
+networks:
+  projdash:
+    external: true
+
+volumes:
+  postgres_data:
+  etl_logs:
+  etl_extract_ingredient_dbs:
+  etl_extract_recipe_dbs:
+  etl_transform_recipe_dbs:
+  etl_transform_ingredient_dbs:

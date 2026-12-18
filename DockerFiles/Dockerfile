@@ -58,6 +58,8 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends firefox-esr fonts-freefont-ttf \
+        # Playwright's bundled Node needs it; the slim image does not ship it.
+        libatomic1 \
     && case "${TARGETARCH:-amd64}" in arm64) GD_ARCH=linux-aarch64 ;; *) GD_ARCH=linux64 ;; esac \
     && curl -fsSL "https://github.com/mozilla/geckodriver/releases/download/${GECKODRIVER_VERSION}/geckodriver-${GECKODRIVER_VERSION}-${GD_ARCH}.tar.gz" \
         | tar -xz -C /usr/local/bin geckodriver \

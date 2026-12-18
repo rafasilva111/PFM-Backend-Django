@@ -60,6 +60,13 @@ from apps.user_app.constants import GROUPS_PERMISSIONS
 
 
 
+def resolve_permission(codename):
+    """'app_label.codename' for a permission codename, as user.has_perm() expects."""
+    from django.contrib.auth.models import Permission
+    perm = Permission.objects.select_related("content_type").filter(codename=codename).first()
+    return f"{perm.content_type.app_label}.{perm.codename}" if perm else None
+
+
 class _BaseViewTestCase(TestCase):
     """Custom TestCase with a default setup for authenticated user testing."""
     url = None
@@ -83,7 +90,9 @@ class _BaseViewTestCase(TestCase):
     def setUp(self):
         """Set up test environment with users, groups, and permissions."""
         self.company = create_test_company(name="Good Bites")
-        create_test_users(self, self.company)  
+        create_test_users(self, self.company)
+        if self.permission and not self.permission_:
+            self.permission_ = resolve_permission(self.permission)
 
     def assertValidSetup(self):
         if not self.url or not self.template_name:
@@ -192,6 +201,8 @@ class _BaseViewFunctionTestCase(TestCase):
         
         self.company = create_test_company(name="GoodBites")
         create_test_users(self, self.company)
+        if self.permission and not self.permission_:
+            self.permission_ = resolve_permission(self.permission)
     
     def assertValidSetup(self):
         if not self.url:

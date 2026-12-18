@@ -3,9 +3,12 @@ REST API tests: happy path, unauthenticated -> 401, other users' data -> 404 /
 hidden, invalid parameters -> 400, and the shared error / pagination shapes.
 """
 
+from datetime import datetime, timezone as dt_timezone
+
 from django.core.cache import cache
 from django.test import TestCase, override_settings
 from django.urls import reverse
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.recipe_app.models import Recipe
@@ -175,3 +178,55 @@ class RecipeTests(ApiTestCase):
 class DocsTests(ApiTestCase):
     def test_docs_are_not_public(self):
         self.assertNotEqual(self.client.get("/docs/").status_code, 200)
+
+
+class FitnessReportTests(ApiTestCase):
+    """GET goals/report: the calorie and macro options offered when creating a goal."""
+
+    def born_years_ago(self, years):
+        return datetime(timezone.now().year - years, 1, 1, tzinfo=dt_timezone.utc)
+
+    def test_requires_authentication(self):
+        self.assertEqual(self.client.get(reverse("fitness_report")).status_code, 401)
+
+    def test_report_for_a_complete_profile(self):
+        # Mifflin-St Jeor: 10*80 + 6.25*180 - 5*30 + 5 = 1780 kcal; x 1.55 = 2759 kcal to maintain.
+        user = make_user("carl", weight=80, height=180, sex="M", activity_level="1.55",
+                         birth_date=self.born_years_ago(30))
+        self.login(user)
+        response = self.client.get(reverse("fitness_report"))
+        self.assertEqual(response.status_code, 200, response.content)
+        report = response.data
+
+        self.assertEqual(report["maintain"]["calories"], "2759")
+        self.assertEqual(report["plus_half"]["calories"], "3309")
+        self.assertEqual(report["plus"]["calories"], "3859")
+        self.assertEqual(report["minus_half"]["calories"], "2209")
+        self.assertEqual(report["minus"]["calories"], "1659")
+        self.assertEqual(report["protein"], {"lower_limit": 64.0, "upper_limit": 128.0})
+        self.assertEqual(report["ideal_weight"], {"lower_limit": 59.94, "upper_limit": 80.68})
+        # 2759 kcal: fat 20-30 % / 9, carbohydrates 50 % / 4.
+        self.assertEqual(report["maintain"]["fat"]["fat_twenty_thirty"], {"lower_limit": 61.3, "upper_limit": 92.0})
+        self.assertEqual(report["maintain"]["fat"]["saturated_fat_ten"], 30.7)
+        self.assertEqual(report["maintain"]["carbohydrates"]["fifty_perc"], 344.9)
+        self.assertIsNone(report["maintain"]["carbohydrates"]["only_option"])
+
+    def test_options_below_the_safe_minimum_are_not_offered(self):
+        # 10*50 + 6.25*160 - 5*30 - 161 = 1189 kcal; x 1.2 = 1427, under 1200 once 550 kcal are cut.
+        user = make_user("dora", weight=50, height=160, sex="F", activity_level="1.2",
+                         birth_date=self.born_years_ago(30))
+        self.login(user)
+        report = self.client.get(reverse("fitness_report")).data
+        self.assertEqual(report["maintain"]["calories"], "1427")
+        self.assertIsNone(report["minus_half"]["calories"])
+        self.assertIsNone(report["minus"]["calories"])
+        # Macros are still present (for the minimum intake), so the app can always parse the option.
+        self.assertIn("fat", report["minus"])
+
+    def test_incomplete_profile_is_a_readable_error(self):
+        self.login(self.bob)
+        response = self.client.get(reverse("fitness_report"))
+        self.assertEqual(response.status_code, 400)
+        message = response.data["errors"]["LOGICAL"][0]
+        self.assertIn("weight", message)
+        self.assertIn("activity level", message)

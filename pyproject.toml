@@ -18,6 +18,3 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "**/tests/**" = ["F811", "F841", "B"]
 "**/test_*.py" = ["F811", "F841", "B"]
-# Unfinished: the ingredient load step expects an IngredientAuditLog model and
-# Ingredient fields (created_by, name, verified) that do not exist yet.
-"apps/etl_app/etl/load/ingredient/*.py" = ["F821"]

@@ -50,6 +50,25 @@ from datetime import  timedelta
 ##
 
 
+
+def visible_recipes(user):
+    """Recipes a dashboard user may see: their company's for company accounts, all for app staff."""
+    records = Recipe.objects.all()
+    if user.type in [User.UserType.COMPANY_ADMIN, User.UserType.COMPANY_STAFF]:
+        records = records.filter(company=user.company)
+    return records
+
+
+def visible_recipe_reports(user):
+    """Recipe reports a user may see (same rules as the report table)."""
+    records = RecipeReport.objects.all()
+    if user.type in [User.UserType.COMPANY_ADMIN, User.UserType.COMPANY_STAFF]:
+        records = records.filter(recipe__company=user.company)
+    elif user.type == User.UserType.NORMAL:
+        records = records.filter(user=user)
+    return records
+
+
 @method_decorator(login_required, name='dispatch')
 class RecipeTableView(PermissionRequiredMixin, TemplateView):
     template_name = 'recipe_app/recipe/table.html'
@@ -313,16 +332,8 @@ class RecipeReportTableView(PermissionRequiredMixin, TemplateView):
         # Initialize template layout
         context = TemplateLayout.init(self, super().get_context_data(**kwargs))
 
-        # Retrieve and order all recipe reports
-        records = RecipeReport.objects.all().order_by('-id')
-
-        # Filter by company for company users
-        if self.request.user.type in [User.UserType.COMPANY_ADMIN, User.UserType.COMPANY_STAFF]:
-            records = records.filter(recipe__company=self.request.user.company)
-        
-        # Filter by user
-        if self.request.user.type == User.UserType.NORMAL:
-            records = records.filter(user=self.request.user)
+        # Retrieve and order the recipe reports this user may see
+        records = visible_recipe_reports(self.request.user).order_by('-id')
         
         # Apply filtering based on request parameters
         filter = RecipeReportFilter(self.request.GET, queryset=records)
@@ -348,50 +359,41 @@ class RecipeReportTableView(PermissionRequiredMixin, TemplateView):
 
 @method_decorator(login_required, name='dispatch')
 class RecipeReportDetailView(PermissionRequiredMixin, TemplateView):
-    template_name = 'recipe_app/report/report_detail.html'
+    template_name = 'recipe_app/report/detail.html'
     permission_required = "recipe_app.can_view_recipe_report"
-    page_size = 10
 
     def get_context_data(self, **kwargs):
-        
         context = TemplateLayout.init(self, super().get_context_data(**kwargs))
-        context['task'] = RecipeReport.objects.get(id=kwargs['id'])
-        
-        
+        context['instance'] = get_object_or_404(
+            visible_recipe_reports(self.request.user).select_related('recipe', 'user', 'reviewed_by'),
+            id=kwargs['id'],
+        )
         return context
 
 @method_decorator(login_required, name='dispatch')
 class RecipeReportCreateView(PermissionRequiredMixin, TemplateView):
-    template_name = 'recipe_app/report/report_create.html'
+    """Create a report; ?recipe=<id> preselects the recipe."""
+    template_name = 'recipe_app/report/create.html'
     permission_required = "recipe_app.can_create_recipe_report"
-    page_size = 10
+
+    def get_form(self, data=None):
+        form = RecipeReportForm(data, initial={'recipe': self.request.GET.get('recipe')})
+        form.fields['recipe'].queryset = visible_recipes(self.request.user)
+        return form
 
     def get_context_data(self, **kwargs):
-        
         context = TemplateLayout.init(self, super().get_context_data(**kwargs))
-        context['record'] = Recipe.objects.get(id=kwargs['id'])
-        context['form'] = RecipeReportForm()
-        
+        context.setdefault('form', self.get_form())
         return context
-    
-    
+
     def post(self, request, *args, **kwargs):
-
-        form_data = request.POST.copy()
-        form_data['recipe'] = kwargs.get('id') 
-        form_data['user'] = request.user.id 
-        form = RecipeReportForm(form_data) 
-
+        form = self.get_form(request.POST)
         if form.is_valid():
-            instance = form.save()
+            instance = form.save(commit=False)
+            instance.user = request.user
+            instance.save()
             return redirect(reverse('recipe_report_detail', args=[instance.id]))
-
-        
-        # Use get_context_data to include layout_path and other context variables
-        context = self.get_context_data(**kwargs)
-        context['form'] = form
-
-        return render(request, self.template_name, context)
+        return render(request, self.template_name, self.get_context_data(form=form, **kwargs))
 
 @login_required
 @require_POST

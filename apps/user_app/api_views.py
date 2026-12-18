@@ -33,9 +33,12 @@ from apps.user_app.serializers import (
     UserSerializer, UserSimpleSerializer, UserPatchSerializer, UserToFollowSerializer,
     FollowRequestSerializer, GoalSerializer, IdealWeightSerializer,
 )
-from apps.user_app.functions import calculate_bmi
+from apps.user_app.google_auth import (
+    GoogleAuthDisabled, GoogleAuthUnavailable, InvalidGoogleToken, verify_google_token,
+)
+from apps.user_app.functions import MissingBiodataError, calculate_bmi, fitness_report
 from apps.api.serializers import (
-    LoginSerializer, LogoutSerializer, TokenSerializer, SuccessResponseSerializer,
+    GoogleTokenSerializer, LoginSerializer, LogoutSerializer, TokenSerializer, SuccessResponseSerializer,
     ErrorResponseSerializer, ListResponseSerializer, IdResponseSerializer,
 )
 from apps.api.constants import ERROR_TYPES, RESPONSE_CODES
@@ -118,6 +121,130 @@ class LoginView(APIView):
             return Response(ErrorResponseSerializer.from_dict({'auth': ['Invalid email or password']}).data, status=status.HTTP_401_UNAUTHORIZED)
 
         return Response(TokenSerializer.for_user(user).data, status=status.HTTP_200_OK)
+
+
+def _google_identity(request):
+    """
+    Verify the ``id_token`` in the request body. Returns (identity, error_response).
+
+    A bad Google token is a 400, not a 401: the app answers a 401 by refreshing its own session.
+    """
+    serializer = GoogleTokenSerializer(data=request.data)
+    if not serializer.is_valid():
+        return None, Response(ErrorResponseSerializer.from_serializer_errors(serializer).data, status=status.HTTP_400_BAD_REQUEST)
+
+    try:
+        return verify_google_token(serializer.validated_data['id_token']), None
+    except GoogleAuthDisabled:
+        message = "Google sign-in is not available."
+    except GoogleAuthUnavailable:
+        logger.warning("Could not reach Google to verify an ID token", exc_info=True)
+        message = "Google sign-in is temporarily unavailable."
+    except InvalidGoogleToken:
+        return None, error_response(ERROR_TYPES.ARGS.value, "Invalid Google token.")
+    return None, error_response(ERROR_TYPES.INTERNAL.value, message, status.HTTP_503_SERVICE_UNAVAILABLE)
+
+
+class GoogleLoginView(APIView):
+    """
+    Log in with a Google ID token, creating the account on first use.
+
+    An existing account with the same email is never linked here: registration does not verify
+    emails, so it may belong to someone else. Its owner links Google while logged in.
+    """
+
+    permission_classes = [AllowAny]
+    throttle_scope = 'login'
+
+    @swagger_auto_schema(
+        tags=['Auth'],
+        operation_id="google_login",
+        request_body=GoogleTokenSerializer,
+        responses={
+            200: TokenSerializer,
+            400: ErrorResponseSerializer,
+            403: ErrorResponseSerializer,
+            409: openapi.Response(description="The email belongs to an account that is not linked to Google.", schema=ErrorResponseSerializer),
+            429: ErrorResponseSerializer,
+            503: ErrorResponseSerializer,
+        }
+    )
+    def post(self, request):
+        identity, error = _google_identity(request)
+        if error:
+            return error
+
+        user = User.objects.filter(google_sub=identity.sub).first()
+        if user is None:
+            user = self._register(identity)
+        if user is None:
+            return error_response(
+                ERROR_TYPES.CONSTRAINT.value,
+                "An account with this email already exists. Log in with your password, then connect Google in Settings.",
+                status.HTTP_409_CONFLICT,
+            )
+        if not user.is_active:
+            return error_response(ERROR_TYPES.PERMISSION.value, "This account is disabled.", status.HTTP_403_FORBIDDEN)
+
+        return Response(TokenSerializer.for_user(user).data, status=status.HTTP_200_OK)
+
+    @staticmethod
+    def _register(identity):
+        """Create the account, or return None when the email is taken."""
+        if User.objects.filter(email__iexact=identity.email).exists():
+            return None
+        username = identity.email.split('@')[0]
+        try:
+            with transaction.atomic():
+                # Without a password, create_user stores an unusable one.
+                return User.objects.create_user(
+                    email=identity.email,
+                    google_sub=identity.sub,
+                    username=username,
+                    name=(identity.name.strip() or username)[:User._meta.get_field('name').max_length],
+                )
+        except IntegrityError:
+            # A parallel request got there first: with the same Google account, use its user.
+            return User.objects.filter(google_sub=identity.sub).first()
+
+
+class GoogleLinkView(APIView):
+    """Link a Google account to the logged-in user, who can then log in with either."""
+
+    permission_classes = [IsAuthenticated]
+
+    @swagger_auto_schema(
+        tags=['Auth'],
+        operation_id="google_link",
+        request_body=GoogleTokenSerializer,
+        responses={
+            200: UserSerializer,
+            400: ErrorResponseSerializer,
+            401: ErrorResponseSerializer,
+            409: openapi.Response(description="Either account is already linked to another one.", schema=ErrorResponseSerializer),
+            503: ErrorResponseSerializer,
+        }
+    )
+    def post(self, request):
+        identity, error = _google_identity(request)
+        if error:
+            return error
+
+        try:
+            with transaction.atomic():
+                user = User.objects.select_for_update().get(pk=request.user.pk)
+                if user.google_sub not in (None, identity.sub):
+                    return error_response(
+                        ERROR_TYPES.CONSTRAINT.value, "Your account is already connected to another Google account.", status.HTTP_409_CONFLICT,
+                    )
+                user.google_sub = identity.sub
+                user.save(update_fields=['google_sub', 'updated_at'])
+        except IntegrityError:
+            return error_response(
+                ERROR_TYPES.CONSTRAINT.value, "This Google account is already connected to another user.", status.HTTP_409_CONFLICT,
+            )
+
+        return Response(UserSerializer(user).data, status=status.HTTP_200_OK)
 
 
 class AuthView(APIView):
@@ -660,6 +787,28 @@ class FollowRequestView(APIView):
 ###
 #   Goals
 ##
+
+class FitnessReportView(APIView):
+
+    permission_classes = [IsAuthenticated]
+
+    @swagger_auto_schema(
+        tags=['Goals'],
+        operation_summary="Calorie and macro options for a new goal",
+        operation_description=(
+            "Ideal weight range, daily protein range, and for each option (plus, plus_half, maintain, "
+            "minus_half, minus: gain or lose 1 or 0.5 kg a week) the daily calories and the fat and "
+            "carbohydrate targets. calories is null when the option would go below a safe intake."
+        ),
+        responses={200: openapi.Response(description='Fitness report'), 400: ErrorResponseSerializer},
+    )
+    def get(self, request):
+        try:
+            report = fitness_report(request.user)
+        except MissingBiodataError as e:
+            return error_response(ERROR_TYPES.LOGICAL.value, str(e))
+        return Response(report, status=status.HTTP_200_OK)
+
 
 class IdealWeightView(APIView):
 

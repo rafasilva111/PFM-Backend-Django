@@ -95,11 +95,11 @@
               
               <!-- Review Recipe Report -->
               {% if perms.recipe_app.can_review_recipe_report and not instance.reviewed %}
-              <a class="dropdown-item" data-method="post" href="{% url 'recipe_report_review' instance.id %}" data-test-id="dropdown-review-button"><i class="bx bx-edit me-1"></i> Review</a>
+              <a class="dropdown-item" data-method="post" href="{% url 'recipe_report_review' instance.id %}" data-test-id="dropdown-review-recipe-button"><i class="bx bx-edit me-1"></i> Review</a>
               {% endif %}
 
               {% if perms.recipe_app.can_unreview_recipe_report and instance.reviewed  %}
-              <a class="dropdown-item" data-method="post" href="{% url 'recipe_report_unreview' instance.id %}" data-test-id="dropdown-unreview-button"><i class="bx bx-edit me-1"></i> Unreview</a>
+              <a class="dropdown-item" data-method="post" href="{% url 'recipe_report_unreview' instance.id %}" data-test-id="dropdown-unreview-recipe-button"><i class="bx bx-edit me-1"></i> Unreview</a>
               {% endif %}
 
               <!-- Delete Recipe Report -->

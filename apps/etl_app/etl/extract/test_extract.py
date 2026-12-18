@@ -79,8 +79,10 @@ from apps.common.tests.functions import create_test_company, create_test_task, c
 
 from apps.etl_app.constants import EXTRACT_CONTINENTE_RECIPES_DB
 from apps.etl_app.models import default_properties
-from apps.etl_app.etl.extract.recipe.continente.main import extract_models_ as recipe_continente_extract_models
-from apps.etl_app.etl.extract.recipe.continente.models import Recipe as ExtractContinenteRecipe, RecipeLink as ExtractContinenteRecipeLink, database_proxy as recipe_continenete_extract_database_proxy
+from apps.etl_app.staging.models import (
+    CONTINENTE_PRODUCT_MODELS, CONTINENTE_RECIPE_MODELS, ContinenteProduct, ContinenteProductLink,
+    ContinenteRecipe, ContinenteRecipeLink,
+)
 
 
 class TaskExtractRecipesContinenteTestCase(TransactionTestCase):
@@ -128,19 +130,12 @@ class TaskExtractRecipesContinenteTestCase(TransactionTestCase):
 
         # ============ STEP 1: OPEN DATABASE ============
         # Run the extraction process for Continente Recipes
-        task, database = start_db(
-            logger=None,
-            task=task,
-            models=recipe_continente_extract_models,
-            path=EXTRACT_CONTINENTE_RECIPES_DB,
-            database_proxy=recipe_continenete_extract_database_proxy,
-            reset=False
-        )
+        task = start_db(task, CONTINENTE_RECIPE_MODELS, EXTRACT_CONTINENTE_RECIPES_DB)
 
         # ============ STEP 2: ASSERTIONS ============
         # Check that the number of extracted recipes and links matches the expected base threshold
-        self.assertEqual(ExtractContinenteRecipeLink.select().count(), base_threshold_value)
-        self.assertEqual(ExtractContinenteRecipe.select().count(), base_threshold_value)
+        self.assertEqual(ContinenteRecipeLink.objects.count(), base_threshold_value)
+        self.assertEqual(ContinenteRecipe.objects.count(), base_threshold_value)
         self.assertEqual(task.step, base_threshold_value)
         self.assertIn(task.status, [Task.Status.FINISHED, Task.Status.PAUSED])
         self.assertEqual(task.links,task.items_processed)
@@ -153,12 +148,12 @@ class TaskExtractRecipesContinenteTestCase(TransactionTestCase):
 
         # ============ STEP 3: UNIQUENESS CHECKS ============
         # Ensure all extracted recipe links are unique
-        recipe_links = list(ExtractContinenteRecipeLink.select().order_by(ExtractContinenteRecipeLink.id))
+        recipe_links = list(ContinenteRecipeLink.objects.order_by('id'))
         link_values = [rl.link for rl in recipe_links]
         self.assertEqual(len(link_values), len(set(link_values)), "Recipe links are not unique")
 
         # Ensure all extracted recipes are unique by title
-        recipes = list(ExtractContinenteRecipe.select().order_by(ExtractContinenteRecipe.id))
+        recipes = list(ContinenteRecipe.objects.order_by('id'))
         recipe_titles = [r.title for r in recipes]
         self.assertEqual(len(recipe_titles), len(set(recipe_titles)), "Recipe titles are not unique")
 
@@ -283,30 +278,16 @@ class TaskExtractRecipesContinenteTestCase(TransactionTestCase):
         second_extract_task = second_extract_task.launch()
         self.default_behavior(task=second_extract_task, base_threshold_value = self.base_threshold_value * 2)
 
-        self.extract_task, database = start_db(
-            logger=None,
-            task=self.extract_task,
-            models=recipe_continente_extract_models,
-            path=EXTRACT_CONTINENTE_RECIPES_DB,
-            database_proxy=recipe_continenete_extract_database_proxy,
-            reset=False
-        )
+        self.extract_task = start_db(self.extract_task, CONTINENTE_RECIPE_MODELS, EXTRACT_CONTINENTE_RECIPES_DB)
 
         # Ensure all extracted recipes are unique by title
-        first_recipes = list(ExtractContinenteRecipe.select().order_by(ExtractContinenteRecipe.id))
+        first_recipes = list(ContinenteRecipe.objects.order_by('id'))
         first_recipe_titles = [(r.title, r.link) for r in first_recipes]
 
-        second_extract_task, database = start_db(
-            logger=None,
-            task=second_extract_task,
-            models=recipe_continente_extract_models,
-            path=EXTRACT_CONTINENTE_RECIPES_DB,
-            database_proxy=recipe_continenete_extract_database_proxy,
-            reset=False
-        )
+        second_extract_task = start_db(second_extract_task, CONTINENTE_RECIPE_MODELS, EXTRACT_CONTINENTE_RECIPES_DB)
 
         # Ensure all extracted recipes are unique by title
-        second_recipes = list(ExtractContinenteRecipe.select().order_by(ExtractContinenteRecipe.id))
+        second_recipes = list(ContinenteRecipe.objects.order_by('id'))
         second_recipe_titles = [(r.title, r.link) for r in second_recipes]
 
 
@@ -328,14 +309,13 @@ class TaskExtractRecipesContinenteTestCase(TransactionTestCase):
 ##
 
 from apps.etl_app.constants import EXTRACT_CONTINENTE_INGREDIENTS_DB
-from apps.etl_app.etl.extract.ingredient.continente.main import extract_models_ as ingredient_continente_extract_models, PAGE_LINKS_OFFSET as ingredient_continente_page_links_offset
-from apps.etl_app.etl.extract.ingredient.continente.models import Ingredient as ExtractContinenteIngredient, IngredientLink as ExtractContinenteIngredientLink, database_proxy as ingredient_continenete_extract_database_proxy
+from apps.etl_app.etl.extract.ingredient.continente.main import PAGE_LINKS_OFFSET
 import re
 
 
-class TaskExtractContinenteIngredientsTestCase(TestCase):
+class TaskContinenteProductsTestCase(TestCase):
     
-    base_threshold_value = (ingredient_continente_page_links_offset/2 + 1) # base threshold value to extract half + 1 of the ingredients per page
+    base_threshold_value = (PAGE_LINKS_OFFSET/2 + 1) # base threshold value to extract half + 1 of the ingredients per page
     
     def setUp(self):
         """ Set up a Comapny for testing."""
@@ -383,75 +363,44 @@ class TaskExtractContinenteIngredientsTestCase(TestCase):
         # 1 - Test Extract Continente Recipes with threshold stopping condition
         self.extract_task = self.extract_task.launch()
         
-        self.extract_task, database = start_db(
-            logger=None,
-            task=self.extract_task,
-            models=ingredient_continente_extract_models,
-            path=EXTRACT_CONTINENTE_INGREDIENTS_DB,
-            database_proxy=ingredient_continenete_extract_database_proxy,
-            reset= False
-        )
+        self.extract_task = start_db(self.extract_task, CONTINENTE_PRODUCT_MODELS, EXTRACT_CONTINENTE_INGREDIENTS_DB)
 
-        self.assertEqual(ExtractContinenteIngredient.select().count(),self.threshold_stopping_condition.threshold_value)
-        self.assertEqual(ExtractContinenteIngredientLink.select().count(),self.base_threshold_value)
+        self.assertEqual(ContinenteProduct.objects.count(),self.threshold_stopping_condition.threshold_value)
+        self.assertEqual(ContinenteProductLink.objects.count(),self.base_threshold_value)
         self.assertEqual(self.extract_task.step, self.threshold_stopping_condition.threshold_value)
         self.assertEqual(self.extract_task.status, Task.Status.PAUSED)
         
         # 2 - Resume the task and check if it processes the next batch correctly
         tenth_ingredient = (
-            ExtractContinenteIngredient
-            .select()
-            .where(ExtractContinenteIngredient.id == self.threshold_stopping_condition.threshold_value)
-            .order_by(ExtractContinenteIngredient.id)
-            .get()
+            ContinenteProduct.objects.get(id=self.threshold_stopping_condition.threshold_value)
         )
         self.extract_task.resume()
         self.extract_task.refresh_from_db()
         
         tenth_ingredient_ = (
-            ExtractContinenteIngredient
-            .select()
-            .where(ExtractContinenteIngredient.id == self.threshold_stopping_condition.threshold_value)
-            .order_by(ExtractContinenteIngredient.id)
-            .get()
+            ContinenteProduct.objects.get(id=self.threshold_stopping_condition.threshold_value)
         )
         self.assertEqual(tenth_ingredient.title, tenth_ingredient_.title)
-        self.assertEqual(ExtractContinenteIngredient.select().count(),self.threshold_stopping_condition.threshold_value * 2)
-        self.assertEqual(ExtractContinenteIngredientLink.select().count(),self.base_threshold_value * 2)
+        self.assertEqual(ContinenteProduct.objects.count(),self.threshold_stopping_condition.threshold_value * 2)
+        self.assertEqual(ContinenteProductLink.objects.count(),self.base_threshold_value * 2)
         self.assertEqual(self.extract_task.step, self.threshold_stopping_condition.threshold_value * 2)
         self.assertEqual(self.extract_task.status, Task.Status.PAUSED)
 
         #  Check if the last extracted recipe link is different from the one before the break
         left_break_ingredient_link = (
-            ExtractContinenteIngredientLink
-            .select()
-            .where(ExtractContinenteIngredientLink.id == self.base_threshold_value)
-            .order_by(ExtractContinenteIngredientLink.id)
-            .get()
+            ContinenteProductLink.objects.get(id=self.base_threshold_value)
         )
         right_break_ingredient_link = (
-            ExtractContinenteIngredientLink
-            .select()
-            .where(ExtractContinenteIngredientLink.id == self.base_threshold_value + 1)
-            .order_by(ExtractContinenteIngredientLink.id)
-            .get()
+            ContinenteProductLink.objects.get(id=self.base_threshold_value + 1)
         )
         self.assertNotEqual(left_break_ingredient_link.link, right_break_ingredient_link.link)
         
         # Check if the last extracted recipe is different from the one before the break
         left_break_ingredient = (
-            ExtractContinenteIngredient
-            .select()
-            .where(ExtractContinenteIngredient.id == self.threshold_stopping_condition.threshold_value)
-            .order_by(ExtractContinenteIngredient.id)
-            .get()
+            ContinenteProduct.objects.get(id=self.threshold_stopping_condition.threshold_value)
         )
         right_break_ingredient = (
-            ExtractContinenteIngredient
-            .select()
-            .where(ExtractContinenteIngredient.id == self.threshold_stopping_condition.threshold_value + 1)
-            .order_by(ExtractContinenteIngredient.id)
-            .get()
+            ContinenteProduct.objects.get(id=self.threshold_stopping_condition.threshold_value + 1)
         )
         self.assertNotEqual(left_break_ingredient.title, right_break_ingredient.title)
 

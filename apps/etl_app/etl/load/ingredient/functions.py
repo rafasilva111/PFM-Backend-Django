@@ -1,153 +1,94 @@
-# === Imports ===
+"""Writes one transformed ingredient to the real ingredient tables."""
 
-from apps.etl_app.etl.common.serialization import loads_blob
-import traceback
+from django.db import transaction
 
-# === Custom Functions and Constants ===
-from apps.common.constants import FIREBASE_STORAGE_COMPANY_BUCKET, COMPANY_CONTINENTE
-from apps.common.functions import send_image_to_firebase, lower_and_underscore
-from apps.recipe_app.models import RecipeAuditLog, Tag, UsefulTool, Preparation, Ingredient, IngredientQuantity, NutritionInformation
-from apps.etl_app.etl.transform.recipe.models import Recipe as Recipe_T,  NutritionInformation as NutritionInformation_T, Ingredient as Ingredient_T, Tag as Tag_T, UsefulTool as UsefulTool_T, IngredientQuantity as IngredientQuantity_T
-from apps.etl_app.functions import (
-    add_many_to_many,
-)
+from apps.etl_app.etl.common.images import storage_path, upload_image
+from apps.etl_app.etl.load.functions import record_changes, write_audit_log
+from apps.etl_app.functions import add_many_to_many, sync_related, update_simple_fields
+from apps.ingredient_app.models import Image, Ingredient, IngredientAuditLog, Tag
 
-" Define the through model for Recipe and Tag relationship "
-recipeTagThrough_T = Recipe_T.tags.get_through_model()
-
-" Define the list of models to be used in the extraction process "
-transform_models_ = [Recipe_T, Ingredient_T, Tag_T, IngredientQuantity_T, NutritionInformation_T, Ingredient_T, UsefulTool_T, recipeTagThrough_T]
+SIMPLE_FIELDS = [
+    "title", "brand", "description", "category",
+    "old_size", "size", "size_type",
+    "portions", "portion_size", "portion_unit", "portion_price",
+    "bulk_price", "bulk_unit", "minimum_size_for_bulk",
+    "about_the_product", "caracteristics", "other_information",
+    "nutrition_information", "legal_info",
+]
 
 
-def persist_ingredient(logger, task, recipe, recipe_t):
-    """
-    Persists a newly created recipe from the transformed Peewee structure
-    into the main Django database.
+def ingredient_snapshot(ingredient):
+    """The ingredient as stored in its Create and Delete audit logs."""
+    data = {field: getattr(ingredient, field) for field in ["id", "company", "source_link", *SIMPLE_FIELDS]}
+    data["tags"] = list(ingredient.tags.values_list("text", flat=True))
+    data["images"] = list(ingredient.images.values_list("path", flat=True))
+    return data
 
-    Workflow:
-        1. Logs recipe creation and writes all simple scalar fields.
-        2. Uploads and normalizes recipe images into Firebase storage.
-        3. Creates related nutrition information, if provided.
-        4. Creates many-to-many relationships (tags, tools).
-        5. Persists preparation steps and ingredient quantities.
-        6. Generates an initial RecipeAuditLog entry.
 
-    Args:
-        logger (logging.Logger): Structured logger instance.
-        task (Task): The ETL task instance used for tracking errors
-                     and associating audit log entries.
-        recipe (Recipe): The Django Recipe object being populated.
-        recipe_t (dict): Dictionary representation of the Peewee recipe
-                         (from `model_to_dict`, including nested structures).
+def staged_images(ingredient_t):
+    """{bucket path: local path} of the staged images."""
+    return {
+        storage_path(ingredient_t.company, "ingredients", image.path): image.path
+        for image in ingredient_t.images.all()
+    }
 
-    Returns:
-        None
 
-    Notes:
-        - Uses bulk_create where applicable for performance.
-        - Missing image files are logged as non-fatal task errors.
-        - This method should only be called on uninitialized, new Recipe objects.
-    """
-
-    # === INITIALIZATION ======================================================
-    # List of simple fields directly copied from transformed recipe
-    SIMPLE_FIELDS = [
-        "title", "description",
-        "difficulty",
-        "portion_lower", "portion_upper", "portion_units",
-        "time", "time_units",
-        "source_rating", "source_link",
-        "video_link"
-    ]
-
-    # === STEP 1: SIMPLE FIELD POPULATION ====================================
-    for field in SIMPLE_FIELDS:
-        setattr(recipe, field, recipe_t.get(field))
-
-    # Normalize & transform image path
-    recipe.image = (
-        f"{FIREBASE_STORAGE_COMPANY_BUCKET}"
-        f"{lower_and_underscore(COMPANY_CONTINENTE)}/recipes/"
-        f"{recipe_t['image'].split('/')[-1]}"
-    )
-
-    # Upload image to Firebase
-    try:
-        with open(recipe_t["image"], "rb") as f:
-            send_image_to_firebase(f.read(), recipe.image)
-    except FileNotFoundError:
-        task.increment_errors(
-            logger,
-            "Failed to find image.",
-            stack_trace=traceback.format_exc()
+def create_ingredient(logger, task, ingredient_t):
+    """Creates the ingredient with its tags, images and Create audit log, in one transaction."""
+    images = staged_images(ingredient_t)
+    with transaction.atomic():
+        ingredient = Ingredient.objects.create(
+            company=ingredient_t.company,
+            source_link=ingredient_t.source_link,
+            **{field: getattr(ingredient_t, field) for field in SIMPLE_FIELDS},
         )
+        add_many_to_many([{"text": tag.text} for tag in ingredient_t.tags.all()], Tag, "text", ingredient.tags)
+        for path in images:
+            Image.objects.update_or_create(path=path, defaults={"ingredient": ingredient})
+        write_audit_log(IngredientAuditLog, ingredient, task, IngredientAuditLog.Type.Create,
+                        snapshot=ingredient_snapshot(ingredient))
+    for path, local_path in images.items():
+        upload_image(logger, task, local_path, path)
+    return ingredient
 
-    recipe.save()
 
-    # === STEP 2: NUTRITION INFORMATION ======================================
-    nutrition_data = recipe_t.get("nutrition_information")
-    if nutrition_data:
-        # Remove ID if present
-        nutrition_data.pop("id", None)
-        # Create new NutritionInformation entry
-        nutrition_obj = NutritionInformation.objects.create(**nutrition_data)
-        recipe.nutrition_information = nutrition_obj
-        recipe.save()
+def update_ingredient(logger, task, ingredient, ingredient_t):
+    """Updates an existing ingredient and audits what changed. Returns True if anything did."""
+    images = staged_images(ingredient_t)
+    changes = {}
+    with transaction.atomic():
+        update_simple_fields(
+            logger, task, ingredient, {field: getattr(ingredient_t, field) for field in SIMPLE_FIELDS},
+            Ingredient, changes)
 
-    # === STEP 3: TAGS ========================================================
-    add_many_to_many(
-        item_list=[i["tag"] for i in recipe_t["tagrecipethrough_set"]],
-        model=Tag,
-        field="text",
-        relation_manager=recipe.tags
-    )
-
-    # === STEP 4: PREPARATION STEPS ==========================================
-    preparation_list = loads_blob(recipe_t["preparation"])
-
-    Preparation.objects.bulk_create([
-        Preparation(
-            recipe=recipe,
-            step=item["step"],
-            description=item.get("description"),
-            section=item.get("section")
+        tag_changes = sync_related(
+            existing_qs=ingredient.tags.all(),
+            incoming_list=[{"text": tag.text} for tag in ingredient_t.tags.all()],
+            key="text",
+            fields=[],
+            create_fn=lambda item: ingredient.tags.add(Tag.objects.get_or_create(text=item["text"])[0]),
+            delete_fn=ingredient.tags.remove,
         )
-        for item in preparation_list
-    ])
+        if tag_changes:
+            changes["tags"] = tag_changes
 
-    # === STEP 5: USEFUL TOOLS ===============================================
-    add_many_to_many(
-        item_list=recipe_t["useful_tools"],
-        model=UsefulTool,
-        field="text",
-        relation_manager=recipe.useful_tools
-    )
-
-    # === STEP 6: INGREDIENTS & QUANTITIES ===================================
-    ingredient_quantities = []
-    for ing in recipe_t["ingredients"]:
-        ingredient_obj, _ = Ingredient.objects.get_or_create(
-            name=ing["ingredient"]["name"]
+        image_changes = sync_related(
+            existing_qs=ingredient.images.all(),
+            incoming_list=[{"path": path} for path in images],
+            key="path",
+            fields=[],
+            create_fn=lambda item: Image.objects.update_or_create(
+                path=item["path"], defaults={"ingredient": ingredient}),
+            delete_fn=lambda image: image.delete(),
         )
+        if image_changes:
+            changes["images"] = image_changes
 
-        ingredient_quantities.append(
-            IngredientQuantity(
-                ingredient=ingredient_obj,
-                recipe=recipe,
-                quantity_original=ing["quantity_original"],
-                quantity_normalized=ing["quantity_normalized"],
-                units_normalized=ing["units_normalized"],
-                extra_quantity=ing["extra_quantity"],
-                extra_units=ing["extra_units"]
-            )
-        )
+        if changes:
+            record_changes(IngredientAuditLog, ingredient, task, changes, lambda: ingredient_snapshot(ingredient))
 
-    IngredientQuantity.objects.bulk_create(ingredient_quantities)
-
-    # === STEP 7: AUDIT ENTRY =================================================
-    create_audit_log(
-        RecipeAuditLog.Type.Create,
-        task,
-        recipe
-    )
-    
+    for change in image_changes:
+        if "created" in change:
+            path = change["created"]["path"]
+            upload_image(logger, task, images[path], path)
+    return bool(changes)

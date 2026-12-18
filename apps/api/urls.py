@@ -18,8 +18,8 @@ from apps.recipe_app.api_views import RecipeListView,RecipeView,RecipeReportView
     RecipeRatingView,RecipeRatingListView
 from apps.calendar_app.api_views import CalendarListView, CalendarView, CalendarIngredientsListView, CalendarEntryListCheckView
 from apps.notification_app.api_views import NotificationView,NotificationListView
-from apps.user_app.api_views import LoginView,AuthView,UserView,UserListView,CustomTokenRefreshView,UsersToFollowView,FollowView,\
-    FollowRequestView,FollowersListView,FollowsListView,FollowRequestListView,GoalsView,IdealWeightView
+from apps.user_app.api_views import LoginView,GoogleLoginView,GoogleLinkView,AuthView,UserView,UserListView,CustomTokenRefreshView,UsersToFollowView,FollowView,\
+    FollowRequestView,FollowersListView,FollowsListView,FollowRequestListView,GoalsView,IdealWeightView,FitnessReportView
 from apps.shopping_app.api_views import ShoppingListView,ShoppingListsView
 from apps.group_app.api_views import GroupListView,GroupView,GroupInviteView,GroupInvitesView
 
@@ -56,6 +56,8 @@ urlpatterns = [
     
     path('auth', AuthView.as_view(), name="api_auth"), # Get, Register, Logout Session
     path('auth/login', LoginView.as_view(), name="api_login"), # Log in Session
+    path('auth/google', GoogleLoginView.as_view(), name="api_google_login"), # Log in or register with Google
+    path('auth/google/link', GoogleLinkView.as_view(), name="api_google_link"), # Link Google to the logged-in account
     path('auth/refresh', CustomTokenRefreshView.as_view(), name='api_token_refresh'),
     
     ###
@@ -83,6 +85,7 @@ urlpatterns = [
     
     path('goals', GoalsView.as_view(), name="goals"), # get, post, delete goal
     path('goals/weight', IdealWeightView.as_view(), name="ideal_weight"), # get User's ideal weight
+    path('goals/report', FitnessReportView.as_view(), name="fitness_report"), # get the options for a new goal
     
     ###
     #   Notifications
@@ -138,7 +141,7 @@ urlpatterns = [
     
     ###
     #
-    #   Calender App
+    #   Calendar App
     #
     ##
     

@@ -118,6 +118,7 @@ INSTALLED_APPS = [
     "apps.group_app",
     "apps.user_app",
     "apps.etl_app",
+    "apps.etl_app.staging",
     "apps.recipe_app",
     "apps.ingredient_app",
     "apps.calendar_app",
@@ -233,7 +234,23 @@ DATABASES = {
             "PORT"    : POSTGRES_PORT,
         },
 
+        # ETL staging tables: each task points these at its own SQLite file
+        # (apps/etl_app/staging/db.py), so they have no file of their own here.
+        **{
+            alias: {
+                "ENGINE": "django.db.backends.sqlite3",
+                "NAME": ":memory:",
+                "OPTIONS": {"timeout": 30},
+                "TEST": {"MIGRATE": False},
+            }
+            for alias in ("etl_extract", "etl_transform")
+        },
     }
+
+# The extract tables of each source live in different files but share names.
+SILENCED_SYSTEM_CHECKS = ["models.W035", "fields.W344"]
+DATABASE_ROUTERS = ["apps.etl_app.staging.router.StagingRouter"]
+MIGRATION_MODULES = {"etl_staging": None}  # tables are created per task, not migrated
 
 
 # Password validation
@@ -459,7 +476,7 @@ if os.environ.get("REDIS_BROKER_URL"):
     }
 else:
     CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
-    SILENCED_SYSTEM_CHECKS = ["django_ratelimit.W001"]
+    SILENCED_SYSTEM_CHECKS += ["django_ratelimit.W001"]
 
 CHANNEL_LAYERS = {
     'default': {
@@ -475,6 +492,13 @@ CHANNEL_LAYERS = {
 
 RECAPTCHA_PUBLIC_KEY = os.environ.get("RECAPTCHA_PUBLIC_KEY", "")
 RECAPTCHA_PRIVATE_KEY = os.environ.get("RECAPTCHA_PRIVATE_KEY", "")
+
+# Sign in with Google
+# ------------------------------------------------------------------------------
+
+# OAuth client ID of type "Web application": the audience of the ID tokens the Android app
+# sends. Empty turns Google sign-in off.
+GOOGLE_OAUTH_CLIENT_ID = os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "").strip()
 
 # Firebase Storage
 # ------------------------------------------------------------------------------

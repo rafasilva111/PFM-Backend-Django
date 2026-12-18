@@ -1,7 +1,7 @@
 import concurrent.futures
-from apps.etl_app.functions import (
-    check_if_task_stopped,
-)
+from apps.etl_app.etl.common.threads import DatabaseThreadPoolExecutor
+from apps.etl_app.functions import check_if_task_stopped
+from apps.etl_app.staging.db import discard_after
 
 def transform(
     logger,
@@ -11,7 +11,6 @@ def transform(
     extract_model,
     transform_model,
     transform_instance_fn,
-    get_instances_to_delete_fn,
     get_instances_to_process_fn,
     offset=None,
     process_name="item",
@@ -32,7 +31,6 @@ def transform(
         print_start_header (callable): Function to print start header.
         print_end_header (callable): Function to print end header.
         get_offset_fn (callable): Function to compute stopping offset.
-        get_instances_to_delete_fn (callable): Function to get instances to delete on resume.
         get_instances_to_process_fn (callable): Function to get instances to process.
 
     Returns:
@@ -49,12 +47,8 @@ def transform(
 
 
     # === STEP 2: CLEANUP ON RESUME =============================================
-    if task.step != 0 and get_instances_to_delete_fn:
-        instances_to_delete = get_instances_to_delete_fn(transform_model, task)
-        for obj in instances_to_delete:
-            if hasattr(obj, 'tags'):
-                obj.tags.clear()
-        transform_model.delete().where(transform_model.id > task.step).execute()
+    if task.step != 0:
+        discard_after(transform_model, task.step)
 
     # === STEP 3: RETRIEVE INSTANCES TO PROCESS =================================
     instances_to_process = get_instances_to_process_fn(extract_model, task)
@@ -66,7 +60,7 @@ def transform(
     logger.info(f"Found {total_instances} {process_name}s to transform.\n")
 
     # === STEP 4: PROCESS IN PARALLEL ===========================================
-    with concurrent.futures.ThreadPoolExecutor(max_workers=threads) as executor:
+    with DatabaseThreadPoolExecutor(max_workers=threads) as executor:
         futures = []
         for instance in instances_to_process:
             if check_if_task_stopped(task):

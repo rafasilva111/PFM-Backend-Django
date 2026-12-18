@@ -66,7 +66,7 @@ class InvidationTestCase(_BaseViewTestCase):
         # Create a test invitation
         self.test_invitation = Invitation.objects.create(
             invited="invite@test.com",
-            company=self.test_company,
+            company=self.company,
             inviter=User.objects.get(
                 email=f"{TESTING_ACCOUNT_APP_ADMIN}@{TESTING_ACCOUNT_APP_ADMIN}.pt")
         )
@@ -232,15 +232,16 @@ class UserDetailViewTest(_BaseViewTestCase):
         from apps.user_app.models import User
         super().setUp()
         user = User.objects.get(
-            email=f"{TESTING_ACCOUNT_C}@{TESTING_ACCOUNT_C}.pt")
+            email=f"{TESTING_ACCOUNT_COMPANY}@{TESTING_ACCOUNT_COMPANY}.pt")
         self.url = reverse('user_detail', kwargs={'id': user.id})
         self.template_name = 'user_app/user/detail.html'
 
 class UserEditViewTest(_BaseViewTestCase):
     def setUp(self):
+        from apps.user_app.models import User
         super().setUp()
         user = User.objects.get(
-            email=f"{TESTING_ACCOUNT_C}@{TESTING_ACCOUNT_C}.pt")
+            email=f"{TESTING_ACCOUNT_COMPANY}@{TESTING_ACCOUNT_COMPANY}.pt")
         self.url = reverse('user_edit', kwargs={'id': user.id})
         self.template_name = 'user_app/user/edit.html'
 
@@ -261,13 +262,13 @@ class CompanyDetailViewTest(_BaseViewTestCase):
     def setUp(self):
         super().setUp()
         self.url = reverse('company_detail', kwargs={
-                           'id': self.test_company.id})
+                           'id': self.company.id})
         self.template_name = 'user_app/company/detail.html'
 
 class CompanyEditViewTest(_BaseViewTestCase):
     def setUp(self):
         super().setUp()
-        self.url = reverse('company_edit', kwargs={'id': self.test_company.id})
+        self.url = reverse('company_edit', kwargs={'id': self.company.id})
         self.template_name = 'user_app/company/edit.html'
 
 class CompanyCreateViewTest(_BaseViewTestCase):

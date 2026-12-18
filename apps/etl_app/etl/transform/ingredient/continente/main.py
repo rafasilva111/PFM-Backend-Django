@@ -1,7 +1,8 @@
 # === Imports ===
 import threading
-import json
 import traceback
+
+from django.db import transaction
 
 
 # === Custom Functions and Constants ===
@@ -17,31 +18,27 @@ from apps.etl_app.functions import (
 )
 from apps.etl_app.etl.transform.functions import transform
 from apps.etl_app.etl.transform.ingredient.continente.functions import normalize_size
-from apps.etl_app.etl.extract.ingredient.continente.models import (
-    database_proxy as database_proxy_E,
-    Ingredient as Ingredient_E,
-    IngredientLink as IngredientLink_E,
-    Tag as Tag_E,
-    Image as Image_E,
+from apps.etl_app.staging.models import (
+    CONTINENTE_PRODUCT_MODELS,
+    TRANSFORMED_PRODUCT_MODELS,
+    ContinenteProduct as Ingredient_E,
+    TransformedProduct as Ingredient_T,
+    TransformedProductImage as Image_T,
+    TransformedProductTag as Tag_T,
 )
-from apps.etl_app.etl.transform.ingredient.models import (
-    database_proxy,
-    Ingredient as Ingredient_T,
-    IngredientLink as IngredientLink_T,
-    Tag as Tag_T,
-    Image as Image_T,
-)
-
-# === Through Models for M2M Relationships ===
-recipeTagThrough_E = Ingredient_E.tags.get_through_model()
-recipeTagThrough_T = Ingredient_T.tags.get_through_model()
-
-# === Model Lists ===
-extract_models_ = [Ingredient_E, IngredientLink_E, Tag_E, Image_E, recipeTagThrough_E]
-transform_models_ = [Ingredient_T, IngredientLink_T, Tag_T, Image_T, recipeTagThrough_T]
 
 # === Configuration ===
 MAX_THREADS = 2
+
+def to_float(value):
+    """Scraped numbers use a comma for decimals ("1.299,50"); empty values become None."""
+    if value is None or value == "":
+        return None
+    value = str(value)
+    if "," in value:
+        value = value.replace(".", "").replace(",", ".")
+    return float(value)
+
 
 def transform_ingredient(logger, task, instance, stopping_offset):
     """
@@ -79,71 +76,61 @@ def transform_ingredient(logger, task, instance, stopping_offset):
     
 
     try:
-        # === STEP 2: LOG START =====================================================
-        logger.info(f"[Thread {threading.current_thread().name}] Transforming Ingredient {instance.id}.")
+        with transaction.atomic(using=Ingredient_T.staging_db):
+            # === STEP 2: LOG START =====================================================
+            logger.info(f"[Thread {threading.current_thread().name}] Transforming Ingredient {instance.id}.")
 
-        # === STEP 3: NORMALIZE SIZE AND PRICE ===================================
-        _old_size = instance.size
-        is_valid, (_size, _portions, _portion_price, _portion_size, _portion_unit, _bulk_price, _bulk_unit, _size_type, _minimum_size_for_bulk) = normalize_size(instance)
+            # === STEP 3: NORMALIZE SIZE AND PRICE ===================================
+            _old_size = instance.size
+            is_valid, (_size, _portions, _portion_price, _portion_size, _portion_unit, _bulk_price, _bulk_unit, _size_type, _minimum_size_for_bulk) = normalize_size(instance)
 
-        # === STEP 4: TRANSFORM AND SAVE INGREDIENT ==============================
-        _category = json.dumps(instance.category.split(" > ")) if instance.category else None
+            # === STEP 4: TRANSFORM AND SAVE INGREDIENT ==============================
+            _category = instance.category.split(" > ") if instance.category else None
 
-        _ingredient = Ingredient_T(
-            company=task.company.name,
-            title=instance.title,
-            brand=instance.brand,
-            description=instance.description,
-            source_link=instance.link,
-            about_the_product=instance.about_the_product,
-            caracteristics=instance.caracteristics,
-            other_information=instance.other_information,
-            nutrition_information=instance.nutrition_information,
-            legal_info=instance.legal_info,
-            category=_category,
-            old_size=_old_size,
-            size=_size,
-            portions=_portions,
-            portion_size=_portion_size,
-            portion_price=_portion_price,
-            portion_unit=_portion_unit,
-            bulk_price=_bulk_price,
-            bulk_unit=_bulk_unit,
-            size_type=_size_type,
-            minimum_size_for_bulk=_minimum_size_for_bulk,
-            is_valid=is_valid
-        )
-        _ingredient.save()
-
-        # === STEP 5: PROCESS TAGS ===============================================
-        for tag in instance.tags:
-            _tag, created = Tag_T.get_or_create(text=tag.title)
-            if created:
-                _tag.save()
-            _tag.ingredient.add(_ingredient)
-            _tag.save()
-
-        # === STEP 6: INCREMENT PROCESSED COUNT ==================================
-        task.items_processed += 1
-
-        # === STEP 7: PROCESS IMAGES ( TODO ) =================================
-        for image in instance.images:
-            _image = Image_T(
-                source_path=image.source_path,
-                path=image.path,
-                ingredient=_ingredient
+            _ingredient = Ingredient_T(
+                company=task.company.name,
+                title=instance.title,
+                brand=instance.brand,
+                description=instance.description,
+                source_link=instance.link,
+                about_the_product=instance.about_the_product,
+                caracteristics=instance.caracteristics,
+                other_information=instance.other_information,
+                nutrition_information=instance.nutrition_information,
+                legal_info=instance.legal_info,
+                category=_category,
+                old_size=_old_size,
+                size=_size,
+                portions=to_float(_portions),
+                portion_size=to_float(_portion_size),
+                portion_price=to_float(_portion_price),
+                portion_unit=_portion_unit,
+                bulk_price=_bulk_price,
+                bulk_unit=_bulk_unit,
+                size_type=_size_type,
+                minimum_size_for_bulk=_minimum_size_for_bulk,
+                is_valid=is_valid
             )
-            _image.save()
-            
-        # === STEP 8: FINAL STOP SIGNAL CHECK ======================================
-        if check_if_task_stopped(task) or (stopping_offset and instance.id > stopping_offset):
-            logger.info(f"[Thread {threading.current_thread().name}] Stop or stopping condition detected after processing Ingredient ID {instance.id}. Rolling back.")
-            raise StoppingConditionTriggered()
+            _ingredient.save()
+
+            # === STEP 5: PROCESS TAGS ===============================================
+            for tag in instance.tags.all():
+                _tag, _ = Tag_T.objects.get_or_create(text=tag.title)
+                _ingredient.tags.add(_tag)
+
+            # === STEP 6: PROCESS IMAGES =============================================
+            for image in instance.images.all():
+                Image_T.objects.create(path=image.path, ingredient=_ingredient)
+
+            # === STEP 7: FINAL STOP SIGNAL CHECK ======================================
+            if check_if_task_stopped(task) or (stopping_offset and instance.id > stopping_offset):
+                logger.info(f"[Thread {threading.current_thread().name}] Stop or stopping condition detected after processing Ingredient ID {instance.id}. Rolling back.")
+                raise StoppingConditionTriggered()
 
         return True, False
 
     except StoppingConditionTriggered:
-         # Peewee automatically rolls back the transaction
+        # The transaction was rolled back
         return False, True
 
     except Exception as e:
@@ -173,11 +160,8 @@ def transform_ingredients(logger, task, threads):
         else 999999
     )
 
-    def get_instances_to_delete(transform_model, task):
-        return transform_model.select().where(transform_model.id > task.step)
-
     def get_instances_to_process(extract_model, task):
-        return extract_model.select().where((extract_model.id > task.step) & (extract_model.id <= offset))
+        return extract_model.objects.filter(id__gt=task.step, id__lte=offset).order_by('id')
 
     return transform(
         logger=logger,
@@ -186,7 +170,6 @@ def transform_ingredients(logger, task, threads):
         extract_model=Ingredient_E,
         transform_model=Ingredient_T,
         transform_instance_fn=transform_ingredient,
-        get_instances_to_delete_fn=get_instances_to_delete,
         get_instances_to_process_fn=get_instances_to_process,
         process_name=task.process,
         offset=offset,
@@ -222,21 +205,19 @@ def __transform_continente_ingredients(logger, task, resume):
     logger.info("")
 
     # Initialize or resume the transformation database
-    task, database = start_db(
+    task = start_db(
         logger=logger,
         task=task,
-        models=transform_models_,
+        models=TRANSFORMED_PRODUCT_MODELS,
         path=TRANSFORM_CONTINENTE_INGREDIENTS_DB,
-        database_proxy=database_proxy,
         reset=not resume  # Reset DB only when not resuming
     )
 
     # Initialize the extraction database
-    task, database = start_sub_db(
+    start_sub_db(
         logger=logger,
         task=task,
-        models=extract_models_,
-        database_proxy=database_proxy_E
+        models=CONTINENTE_PRODUCT_MODELS,
     )
     
     # Initialize special properties
@@ -248,7 +229,7 @@ def __transform_continente_ingredients(logger, task, resume):
 
     # ============ STEP 1: TRANSFORMATION ============
     # Calculate total items expected for transformation
-    task.items_expected = Ingredient_E.select().count()
+    task.items_expected = Ingredient_E.objects.count()
     task.save()
 
     # Transform extracted ingredient data
@@ -268,7 +249,7 @@ def __transform_continente_ingredients(logger, task, resume):
     # ============ STEP 3: FINALIZATION ============
     # Mark task as finished or paused depending on completion state
     if completed:
-        task.finish(kill_celery_task=False)
+        task.finish()
         logger.info("✅ Task successfully completed.")
     else:
         task.pause()

@@ -69,72 +69,38 @@ class TaskTableViewTestCase(_BaseViewTestCase):
     #   Testing View permissions
     #
     
+    def _task_perms(self, user):
+        return {code: user.has_perm(f"etl_app.{code}") for code in
+                ("can_create_task", "can_edit_task", "can_view_task", "can_delete_task")}
+
     def test_view_permissions_for_normal_user(self):
-        """Test that a normal user can view tasks but cannot create, edit, or delete tasks."""
+        """Normal (mobile) accounts cannot use the dashboard at all."""
         print_prologue()
-
-        # Log in as the normal user
         self.client.force_login(self.normal_user)
-
-        # Use the Django test client to hit the URL
         response = self.client.get(self.url)
-
-        # Assertions
-        self.assertEqual(response.status_code, 200)
-        self.assertTemplateUsed(response, self.template_name)
-        
-        self.assertFalse(response.context['can_create_task'])
-        self.assertFalse(response.context['can_edit_task'])
-        self.assertTrue(response.context['can_view_task'])
-        self.assertFalse(response.context['can_delete_task'])
-
-        print("\n")
+        self.assertEqual(response.status_code, 403)
 
     def test_view_permissions_for_staff_user(self):
-        """Test that a staff user can view, edit, and pause tasks but cannot create or delete tasks."""
-        
+        """App staff can view tasks but not create, edit or delete them."""
         print_prologue()
-            
-        # Log in as the normal user
-        self.client.force_login(self.staff_user)
-
-        # Use the Django test client to hit the URL
+        self.client.force_login(self.app_staff_user)
         response = self.client.get(self.url)
-        
-        # Assertions
         self.assertEqual(response.status_code, 200)
         self.assertTemplateUsed(response, self.template_name)
-        
-        self.assertFalse(response.context['can_create_task'])
-        self.assertFalse(response.context['can_edit_task'])
-        self.assertTrue(response.context['can_view_task'])
-        self.assertFalse(response.context['can_delete_task'])
-        
-        print("\n")
+        self.assertEqual(self._task_perms(self.app_staff_user), {
+            "can_create_task": False, "can_edit_task": False, "can_view_task": True, "can_delete_task": False,
+        })
+        self.assertNotContains(response, f'href="{reverse("task_create")}"')
 
     def test_view_permissions_for_super_user(self):
-        """Test that a superuser can view, create, edit, and delete tasks."""
-        
+        """App admins (superusers) can view, create, edit and delete tasks."""
         print_prologue()
-        
-        # Log in as the normal user
-        self.client.force_login(self.super_user)
-
-        # Use the Django test client to hit the URL
+        self.client.force_login(self.app_admin_user)
         response = self.client.get(self.url)
-        
-        # Assertions
         self.assertEqual(response.status_code, 200)
         self.assertTemplateUsed(response, self.template_name)
-        
-        self.assertTrue(response.context['can_create_task'])
-        self.assertTrue(response.context['can_edit_task'])
-        self.assertTrue(response.context['can_view_task'])
-        self.assertTrue(response.context['can_delete_task'])
-        
-        print("\n")
-        
-    
+        self.assertTrue(all(self._task_perms(self.app_admin_user).values()))
+
     ##
     #   Testing View pagination
     #
@@ -145,11 +111,11 @@ class TaskTableViewTestCase(_BaseViewTestCase):
         print_prologue()
         
         # Log in as the normal user
-        self.client.force_login(self.super_user)
+        self.client.force_login(self.app_admin_user)
         
         # Create 25 tasks
         for i in range(25):
-            Task.objects.create(type = Task.TaskType.EMPTY)   
+            Task.objects.create(type = Task.TaskType.EMPTY, company=self.company)   
 
         # Use the Django test client to hit the URL
         response = self.client.get(self.url, {'page': 2, 'page_size': 5})

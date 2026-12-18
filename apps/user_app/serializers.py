@@ -31,13 +31,15 @@ class UserSerializer(serializers.ModelSerializer):
     """
 
     age = serializers.SerializerMethodField()
+    google_linked = serializers.SerializerMethodField()
 
     class Meta:
         model = User
         fields = [
             'id', 'name', 'username', 'description', 'birth_date', 'image', 'email',
             'user_portion', 'created_at', 'fmc_token', 'activity_level', 'height', 'weight',
-            'age', 'profile_type', 'type', 'sex','verified','password','follows_c','followers_c'
+            'age', 'profile_type', 'type', 'sex','verified','password','follows_c','followers_c',
+            'google_linked',
         ]
 
         # Account type, verification and counters are managed by the server only.
@@ -50,6 +52,9 @@ class UserSerializer(serializers.ModelSerializer):
 
     def get_age(self, obj):
         return obj.age
+
+    def get_google_linked(self, obj):
+        return obj.google_sub is not None
 
     def validate_password(self, value):
         return _check_password_strength(value)

@@ -6,10 +6,8 @@ import unicodedata
 import re
 import html
 from collections import deque
-import time
 
 # === THIRD-PARTY IMPORTS =======================================================
-from peewee import SqliteDatabase, OperationalError
 from selenium import webdriver
 from selenium.webdriver.firefox.service import Service
 from selenium.common.exceptions import WebDriverException
@@ -20,6 +18,7 @@ from django.conf import settings
 
 # === LOCAL IMPORTS =============================================================
 from apps.etl_app.constants import JOBS_LOG_DIR, TASKS_LOG_DIR
+from apps.etl_app.staging.db import StagingError, open_staging_db
 
 # === CONSTANTS =================================================================
 PAGE_LOAD_TIMEOUT = 60  # seconds
@@ -144,171 +143,74 @@ def configure_task_logging(task):
     return logger, info_log_path
 
 
-def start_db(task, models, path, database_proxy, reset=False, logger=None):
+def start_db(task, models, path, reset=False, logger=None):
     """
-    Orchestrates the initialization and connection to a SQLite database for a given task.
-
-    Workflow:
-        1. Log the start of database initialization.
-        2. Construct the database file path and update the task's sql_path.
-        3. Create a new SQLite database instance and initialize the Peewee proxy.
-        4. Connect to the database.
-        5. Optionally reset the database by dropping all tables.
-        6. Create all required tables for the provided models.
-        7. Return the updated task and the database instance.
+    Opens the task's own staging file, where this step writes its results.
 
     Args:
-        task (Task): The task object.
-        models (list): List of Peewee model classes to create tables for.
-        path (str): Directory path where the database file will be stored.
-        database_proxy (Proxy): Peewee database proxy to initialize.
-        reset (bool, optional): If True, drop all tables before creating them. Defaults to False.
+        task (Task): The task; its ``sql_path`` is set to the file.
+        models (list): Staging models to create tables for (all of one alias).
+        path (str): Folder of the file.
+        reset (bool): Start from an empty file instead of resuming.
         logger (logging.Logger, optional): Logger for structured logging.
 
     Returns:
-        tuple: (task, SqliteDatabase) - The updated task and the database instance.
-
-    Notes:
-        - Updates the task.sql_path to the new database file location.
-        - If reset=True, all tables are dropped before creation.
-        - All models are bound to the new database via the proxy.
+        Task: The updated task.
     """
-    # === STEP 1: LOG INITIALIZATION ============================================
     if logger:
         logger.info(f"Initializing {task.type} database...")
-
-    # === STEP 2: CONSTRUCT DATABASE PATH & UPDATE TASK =========================
-    task_sql_path = f"{path}/db_{task.id}.sql"
-    # Ensure the database directory exists
-    os.makedirs(path, exist_ok=True)
-    task.sql_path = task_sql_path
-    task.save()
-
-    # === STEP 3: CREATE DATABASE INSTANCE & INITIALIZE PROXY ===================
-    database = SqliteDatabase(
-        task_sql_path,
-        pragmas={
-            'journal_mode': 'wal',
-            'busy_timeout': 5000,
-            'foreign_keys': 1,
-        },
-        check_same_thread=False
-    )
-    database_proxy.initialize(database)
-
-    # === STEP 4: CONNECT TO DATABASE ===========================================
-    database.connect()
-
-    # === STEP 5: OPTIONALLY RESET DATABASE =====================================
-    if reset:
-        if logger:
+        if reset:
             logger.info("Resetting Database...")
-        database.drop_tables(models)
 
-    # === STEP 6: CREATE TABLES =================================================
-    database.create_tables(models)
+    os.makedirs(path, exist_ok=True)
+    task.sql_path = f"{path}/db_{task.id}.sql"
+    task.save()
+    open_staging_db(models[0].staging_db, task.sql_path, models, reset=reset)
 
-    # === STEP 7: RETURN UPDATED TASK & DATABASE ================================
     if logger:
         logger.info("")
-        
-    return task, database
+    return task
 
-def start_sub_db(logger, task, models, database_proxy):
+
+def get_source_sql_path(task):
     """
-    Orchestrates the initialization and connection to a sub-database for a given task, 
-    selecting the appropriate parent database file based on task relationships.
+    Path of the staging file this task reads: the one its parent wrote (parent task,
+    the owner job's parent job or parent task, or the parent job's current task).
 
-    Workflow:
-        1. Log the start of sub-database initialization.
-        2. Determine the correct parent database file path:
-            - If task has a parent task, use its database.
-            - If task has an owner job, check for parent job's current task or parent task.
-            - If task has a parent job, use its current task's database.
-        3. Initialize the Peewee database proxy with the selected database.
-        4. Connect to the database, handling errors gracefully.
-        5. Create all required tables for the provided models.
-        6. Return the updated task and the database instance (or None on error).
+    Raises:
+        StagingError: If there is no parent, or it has not produced a file yet.
+    """
+    job = task.owner_job
+    if task.parent_task:
+        source = task.parent_task
+    elif job and job.parent_job:
+        source = job.parent_job.current_task
+    elif job and job.parent_task:
+        source = job.parent_task
+    elif task.parent_job:
+        source = task.parent_job.current_task
+    else:
+        raise StagingError("Task does not have a parent job or parent task to read from.")
+
+    if not source or not source.sql_path:
+        raise StagingError("The parent task has no SQL file. Most likely it has not been run yet.")
+    if not os.path.exists(source.sql_path):
+        raise StagingError(f"The parent task's SQL file does not exist: {source.sql_path}")
+    return source.sql_path
+
+
+def start_sub_db(logger, task, models):
+    """
+    Opens the staging file written by the parent task, to read its results.
 
     Args:
         logger (logging.Logger): Logger for structured logging.
-        task (Task): The task object, which may have parent relationships.
-        models (list): List of Peewee model classes to create tables for.
-        database_proxy (Proxy): Peewee database proxy to initialize.
-
-    Returns:
-        tuple: (task, SqliteDatabase or None) - The updated task and the database instance, or None on error.
-
-    Notes:
-        - Handles missing parent relationships and logs errors.
-        - Increments task error count and saves state on failure.
-        - Returns None for database if initialization fails.
+        task (Task): The task whose parent wrote the file.
+        models (list): Staging models in the file (all of one alias).
     """
-    # === STEP 1: LOG INITIALIZATION ============================================
-    if logger:
-        logger.info(f"Initializing {task.type} sub-database...")
-
-    # === STEP 2: DETERMINE PARENT DATABASE PATH ================================
-    database = None
-    if task.parent_task:
-        # Use the parent task's database file
-        database = SqliteDatabase(task.parent_task.sql_path)
-
-    elif task.owner_job:
-        # Owner job may have a parent job or parent task
-        if task.owner_job.parent_job:
-            # Use parent job's current task database if available
-            if task.owner_job.parent_job.current_task:
-                database = SqliteDatabase(task.owner_job.parent_job.current_task.sql_path)
-            else:
-                logger.error("Parent job does not have a current task with a SQL file. Most likely the Job has not been run yet.")
-                task.errors += 1
-                task.save()
-                return task, None
-
-        elif task.owner_job.parent_task:
-            # Use parent task's database if available
-            if task.owner_job.parent_task.sql_path:
-                database = SqliteDatabase(task.owner_job.parent_task.sql_path)
-            else:
-                logger.error("Parent task does not have a SQL file. Most likely the Task has not been run yet.")
-                task.errors += 1
-                task.save()
-                return task, None
-        else:
-            logger.error("Task does not have a parent job or parent task.")
-            return task, None
-
-    elif task.parent_job:
-        # Use the parent job's current task database file
-        if task.parent_job.current_task:
-            database = SqliteDatabase(task.parent_job.current_task.sql_path)
-        else:
-            logger.error("Parent job does not have a current task with a SQL file. Most likely the Job has not been run yet.")
-            task.errors += 1
-            task.save()
-            return task, None
-
-    # === STEP 3: INITIALIZE DATABASE PROXY =====================================
-    database_proxy.initialize(database)
-
-    # === STEP 4: CONNECT TO DATABASE & HANDLE ERRORS ===========================
-    try:
-        database.connect()
-    except OperationalError as e:
-        logger.info("")
-        logger.error(f"Error starting sub-database: {e}")
-        logger.error(f"Database path: {getattr(task.parent_task, 'sql_path', 'Unknown')}")
-        task.errors += 1
-        task.save()
-        return task, None
-
-    # === STEP 5: CREATE TABLES =================================================
-    database.create_tables(models)
+    logger.info(f"Initializing {task.type} sub-database...")
+    open_staging_db(models[0].staging_db, get_source_sql_path(task), models)
     logger.info("")
-    
-    # === STEP 6: RETURN UPDATED TASK & DATABASE ================================
-    return task, database
 
 
 def create_driver(debug_mode=False):
@@ -641,58 +543,14 @@ def print_minor_header(logger, text):
     logger.info(f"=== {text} ===")
 
 
-def retry_db_operation(func, retries=5, delay=0.1, backoff=2):
-    """
-    Executes a database operation with automatic retries on 'database is locked' errors.
-
-    Workflow:
-        1. Attempt to execute the provided function.
-        2. If an OperationalError occurs and the error message contains 'database is locked':
-            - Wait for the specified delay.
-            - Increase the delay exponentially using the backoff multiplier.
-            - Retry up to the specified number of attempts.
-        3. If the error is not 'database is locked', re-raise immediately.
-        4. If all retries are exhausted, re-raise the last exception.
-
-    Args:
-        func (callable): The database operation to execute.
-        retries (int, optional): Maximum number of attempts. Defaults to 5.
-        delay (float, optional): Initial delay between retries in seconds. Defaults to 0.5.
-        backoff (int or float, optional): Multiplier for exponential backoff. Defaults to 2.
-
-    Returns:
-        Any: The result of the successful function call.
-
-    Raises:
-        OperationalError: If a non-retryable error occurs or all retries are exhausted.
-
-    Notes:
-        - Designed for SQLite 'database is locked' errors, which are transient.
-        - Uses exponential backoff to reduce contention.
-    """
-    for attempt in range(1, retries + 1):
-        try:
-            return func()
-        except OperationalError as e:
-            # Only retry on 'database is locked' errors
-            if "database is locked" not in str(e):
-                raise  # Different error: re-raise immediately
-
-            if attempt == retries:
-                raise  # Out of retries: re-raise last exception
-
-            # Wait before retrying, then increase delay for next attempt
-            time.sleep(delay)
-            delay *= backoff
-            
 # ----------------------------------------------------------------------
 # 1. Load Functions
 # ----------------------------------------------------------------------
 
-def update_simple_fields(logger, task,model_obj, new_data, model_cls, changes_dict):
+def update_simple_fields(logger, task, model_obj, new_data, model_cls, changes_dict):
     """
     Compares and updates simple scalar fields on the model.
-    Records changes in changes_dict.
+    Records changes in changes_dict, in the same format as sync_related.
     """
     for field, new_value in new_data.items():
         if not hasattr(model_cls, field):
@@ -704,60 +562,78 @@ def update_simple_fields(logger, task,model_obj, new_data, model_cls, changes_di
         old_value = getattr(model_obj, field)
         if new_value != old_value:
             setattr(model_obj, field, new_value)
-            changes_dict[field] = {"old": old_value, "new": new_value}
+            changes_dict[field] = [{"updated": {"field": field, "old": old_value, "new": new_value}}]
 
     if changes_dict:
         model_obj.save()
-        
+
+
 def sync_related(
         existing_qs,       # Django queryset
-        incoming_list,     # list from Peewee (list[dict])
-        key,               # unique key in incoming_list (e.g. "step", "text")
+        incoming_list,     # list of dicts from the staging tables
+        key,               # unique key (field name, or a function of an object/dict)
         fields,            # fields to compare
-        create_fn,         # lambda to create new object
-        delete_fn          # lambda to delete/remove
+        create_fn,         # creates (or links) the object for a dict
+        delete_fn          # deletes (or unlinks) an object
     ):
-        """
-        Synchronizes related objects (1-to-many or many-to-many).
-        Handles creation, update, and deletion, and records changes.
-        """
-        changes = []
-        # Support key as a function or string
-        if callable(key):
-            existing_map = {key(obj): obj for obj in existing_qs}
-            incoming_map = {key(item): item for item in incoming_list}
+    """
+    Synchronizes related objects (1-to-many or many-to-many).
+    Returns the changes: a list of {"created": item}, {"deleted": key} and
+    {"updated": {"field", "old", "new"}}.
+    """
+    changes = []
+    if callable(key):
+        get_existing = get_incoming = key
+    else:
+        def get_existing(obj): return getattr(obj, key)
+        def get_incoming(item): return item[key]
+    existing_map = {get_existing(obj): obj for obj in existing_qs}
+    incoming_map = {get_incoming(item): item for item in incoming_list}
+
+    for k, obj in existing_map.items():
+        if k not in incoming_map:
+            delete_fn(obj)
+            changes.append({"deleted": k})
+
+    for k, item in incoming_map.items():
+        if k not in existing_map:
+            create_fn(item)
+            changes.append({"created": item})
+            continue
+        obj = existing_map[k]
+        for f in fields:
+            old, new = getattr(obj, f), item.get(f)
+            if old != new:
+                setattr(obj, f, new)
+                obj.save()
+                changes.append({"updated": {"field": f, "old": old, "new": new}})
+
+    return changes
+
+
+def flatten_changes(changes):
+    """
+    (old_value, new_value, kind) of one audit log entry for a field's changes; kind is
+    "Create", "Delete" or "Update".
+    """
+    old, new = [], []
+    for change in changes:
+        if "created" in change:
+            new.append(change["created"])
+        elif "deleted" in change:
+            old.append(change["deleted"])
         else:
-            existing_map = {getattr(obj, key): obj for obj in existing_qs}
-            incoming_map = {item[key]: item for item in incoming_list}
+            old.append(change["updated"]["old"])
+            new.append(change["updated"]["new"])
+    if len(old) <= 1 and len(new) <= 1:
+        old, new = (old[0] if old else None), (new[0] if new else None)
+    kind = "Create" if all("created" in c for c in changes) else \
+           "Delete" if all("deleted" in c for c in changes) else "Update"
+    return old, new, kind
 
-        # Deleted
-        for k, obj in existing_map.items():
-            if k not in incoming_map:
-                delete_fn(obj)
-                changes.append({"deleted": {key: k}})
-        
-        # Created / Updated
-        for k, item in incoming_map.items():
-            if k in existing_map:
-                obj = existing_map[k]
-                for f in fields:
-                    old = getattr(obj, f)
-                    new = item.get(f)
-                    if old != new:
-                        setattr(obj, f, new)
-                        obj.save()
-                        changes.append({"updated": {"field": f, "old": old, "new": new}})
-            else:
-                create_fn(item)
-                changes.append({"created": item})
 
-        return changes
-            
 def add_many_to_many(item_list, model, field, relation_manager):
-        """
-        Generic helper to create or fetch M2M objects based on
-        a single identifying field (e.g., text=name).
-        """
-        for item in item_list:
-            obj, _ = model.objects.get_or_create(**{field: item[field]})
-            relation_manager.add(obj)
+    """Creates or fetches the object for each dict by one identifying field, and links it."""
+    for item in item_list:
+        obj, _ = model.objects.get_or_create(**{field: item[field]})
+        relation_manager.add(obj)

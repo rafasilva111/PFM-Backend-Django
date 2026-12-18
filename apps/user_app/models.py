@@ -148,6 +148,8 @@ class User(AbstractBaseUser, PermissionsMixin):
     username = models.CharField(max_length=255, null=False)
     image = models.CharField(max_length=255, default=random_avatar_image, blank=True)
     email = models.EmailField(verbose_name="email address", max_length=255, unique=True)
+    # Google's permanent id ("sub") of the linked Google account; null when none is linked.
+    google_sub = models.CharField(max_length=255, null=True, blank=True, unique=True, default=None, editable=False)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)

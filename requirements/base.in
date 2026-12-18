@@ -22,6 +22,7 @@ redis>=6.2
 celery>=5.5
 flower>=2.0.1
 firebase-admin>=6.8
+google-auth>=2.30
 requests>=2.32.4
 urllib3>=2.5
 python-dotenv>=1.1
@@ -32,8 +33,6 @@ pytz
 beautifulsoup4>=4.13
 selenium>=4.32
 playwright>=1.55
-peewee>=3.18
-marshmallow>=3.26,<4
 Unidecode>=1.4
 symspellpy>=6.9
-google-generativeai>=0.8.5
+google-genai>=1.50

@@ -29,6 +29,7 @@ from apps.user_app.models import Company,User
 
 ## Tasks and Functions
 from apps.common.models import ProcessType
+from apps.etl_app.constants import LoadType  # noqa: F401  (re-exported)
 from apps.etl_app.tasks import _launch_task, _launch_job
 from config.celery import app
 
@@ -61,13 +62,6 @@ def default_properties():
     return {
         "Threads":1,
     }
-
-class LoadType(models.TextChoices):
-        CREATED = 'Create', 'Create'
-        CHANGED = 'Change', 'Change'
-        UNCHANGED = 'Unchange', 'Unchange'
-        DELETED = 'Delete', 'Delete'
-        NONE = 'None', 'None'
 
 class BaseTask(BaseModel):
     """

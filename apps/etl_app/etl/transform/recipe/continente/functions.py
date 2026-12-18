@@ -341,46 +341,22 @@ def normalize_quantity(logger, task, quantity_original: str):
 
 
 def normalize_portion(logger, portion: str):
-    
-    _portion = portion.strip()
-    _portion_units = "pessoas"
-    _portion_lower_bound = None
-    _portion_upper_bound = None
-    
-    _portion = remove_multiple_spaces(_portion)
-    
-    if " - " in _portion:
-        _portion = _portion.replace(" - ", " ")
-    
-    
-    try:
-        match = re.match(r'(\d+)-(\d+) pessoas', _portion)
-    
-        if match:
-            _portion_lower_bound = int(match.group(1))  # First number is the lower bound
-            _portion_upper_bound = int(match.group(2))  # Second number is the upper bound
-            
-    except Exception as e:
-        logger.error(f"Error while processing: {portion} (_portion)")
-        logger.error(e)
-        return portion, _portion_units
-
-    try:
-        match = re.match(r'(\d+) pessoas', _portion)
-    
-        if match:
-            _portion_lower_bound = int(match.group(1))
-
-        
-    except Exception as e:
-        logger.error(f"Error while processing: {portion} (Portion)")
-        logger.error(e)
-        return portion, _portion_units
-
-    return _portion_lower_bound, _portion_upper_bound, _portion_units
+    """
+    "4 pessoas" -> (4, None, "pessoas"); "4 - 6 porções" -> (4, 6, "porções").
+    Anything else, or a missing value, gives no bounds.
+    """
+    match = re.match(r'\s*(\d+)\s*(?:-\s*(\d+)\s*)?(pessoas?|porç(?:ões|ão)|doses?)', portion or "", re.IGNORECASE)
+    if not match:
+        if portion:
+            logger.warning(f"Portion not understood: {portion}")
+        return None, None, "pessoas"
+    lower, upper, units = match.groups()
+    return int(lower), int(upper) if upper else None, units.lower()
 
 def normalize_time(logger, time: str):
     
+    if not time:
+        return None, None
     _time = time.strip()
     _time_units = "min"
     

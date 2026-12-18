@@ -39,16 +39,16 @@
                 <a data-method="post" href="{% url 'audit_log_accept' instance.id %}" class="btn btn-success py-1" data-test-id="accept-audit-log-button">Accept</a>
                 {% endif %}
 
-                {% if perms.recipe_app.can_accept_audit_log and instance.accepted %}
+                {% if perms.recipe_app.can_unaccept_audit_log and instance.accepted %}
                 <a data-method="post" href="{% url 'audit_log_unaccept' instance.id %}" class="btn btn-warning py-1" data-test-id="unaccept-audit-log-button">Unaccept</a>
                 {% endif %}
 
                 <!-- Review -->
-                {% if perms.recipe_app.can_accept_audit_log and not instance.reviewed %}
+                {% if perms.recipe_app.can_review_audit_log and not instance.reviewed %}
                 <a data-method="post" href="{% url 'audit_log_review' instance.id %}" class="btn btn-success py-1" data-test-id="review-audit-log-button">Review</a>
                 {% endif %}
 
-                {% if perms.recipe_app.can_accept_audit_log and instance.reviewed %}
+                {% if perms.recipe_app.can_unreview_audit_log and instance.reviewed %}
                 <a data-method="post" href="{% url 'audit_log_unreview' instance.id %}" class="btn btn-warning py-1" data-test-id="unreview-audit-log-button">Unreview</a>
                 {% endif %}
 

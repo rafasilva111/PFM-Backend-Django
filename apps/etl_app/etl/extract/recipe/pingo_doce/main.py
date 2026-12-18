@@ -1,14 +1,18 @@
-from apps.etl_app.etl.common.serialization import dumps_blob
 from apps.etl_app.etl.common.http import http_get
 import json
 import unidecode as unidecode
 from bs4 import BeautifulSoup
-from peewee import fn
-#from apps.etl_app.models import bcolors
-from apps.etl_app.constants import DEFAULT_RECIPE_DIR
-from apps.etl_app.etl.extract.recipe.pingo_doce.functions import start_recipe_extract_db
-from apps.etl_app.etl.extract.recipe.pingo_doce.models import Tag, Recipe, NutritionInformation, \
-    Ingredient, Recipe_links, IngredientQuantity
+from apps.etl_app.constants import DEFAULT_RECIPE_DIR, extract_recipe_pingo_doce
+from apps.etl_app.functions import start_db
+from apps.etl_app.staging.models import (
+    PINGO_DOCE_RECIPE_MODELS,
+    PingoDoceIngredient as Ingredient,
+    PingoDoceIngredientQuantity as IngredientQuantity,
+    PingoDoceNutrition as NutritionInformation,
+    PingoDoceRecipe as Recipe,
+    PingoDoceRecipeLink as Recipe_links,
+    PingoDoceTag as Tag,
+)
 
 from apps.common.functions import send_image_to_firebase
 
@@ -86,73 +90,30 @@ def extract_data_from_link(logger,recipe_link,images_bucket):
     ##
     
     file_storage = None
-    
-    ##
-    #   Try match the name of the image
-    #    
-    
-    image_source_link = Recipe_links.get(Recipe_links.link == recipe_link).image_link
+    img_content = None
 
+    # The image listed with the link
+    image_source_link = Recipe_links.objects.filter(link=recipe_link).values_list("image_link", flat=True).first()
     if image_source_link:
         response = http_get(image_source_link)
-        
         if response.status_code == 200:
             img_content = response.content
-            
-        
-    
-    ##
-    #   Try find the image in the response
-    #   
-    
+
+    # Otherwise the main image of the page. TODO: pages with a video layout
     if not img_content:
-    
-        img_tag = html.find('img', {
-            'class': 'image',
-            'src': True,  # Ensure the src attribute is present
-            'width': '617',  # Ensure the width attribute is present
-            'height': '370'  # Ensure the height attribute is present
-        })
-        
-        image_source_link = img_tag['src']
-        img_content = http_get(image_source_link).content
-    
-    
-    
+        img_tag = html.find('img', {'class': 'image', 'src': True, 'width': '617', 'height': '370'})
+        if img_tag:
+            response = http_get(img_tag['src'])
+            if response.status_code == 200:
+                img_content = response.content
+
     if img_content:
-        
-        file_name = unidecode.unidecode(title.replace(chr(34), '').replace(" ", "_").replace('“', '').replace('”', '')) 
+        file_name = unidecode.unidecode(title.replace(chr(34), '').replace(" ", "_").replace('“', '').replace('”', ''))
         file_storage = f"{images_bucket}{file_name}"
-        # download image
-        
-        #if not path.exists(img_source):
-        #    try:
-        #        with open(img_source, "wb") as f:
-        #            f.write(requests.get(image_source_link).content)
-        #    except Exception as e:
-        #        logger.error(f"Error downloading image from {image_source_link}: {e}")
-
-        # send to firebase
-
         send_image_to_firebase(img_content, file_storage)
-    
-    ##
-    #   Find in Video layout
-    #   TODO
-    
-        
-        
-        
-        
-        
-    
-    
-
-    
-
 
     # fills recipe object
-    recipe_db = Recipe(title=title, source=recipe_link, company=company,
+    recipe_db = Recipe(title=title, company=company,
                        img_source=file_storage,
                        time=tempo_raw, difficulty=dificuldade_raw, source_rating=rating_raw, source_link=recipe_link,
                        portion=portion_raw, description=desc)
@@ -164,7 +125,7 @@ def extract_data_from_link(logger,recipe_link,images_bucket):
         preparation.append({"step": counter,"section": section, "description": value})
         counter += 1
 
-    recipe_db.preparation = dumps_blob(preparation)
+    recipe_db.preparation = preparation
 
     # nutritional_information
 
@@ -256,7 +217,7 @@ def extract_data_from_link(logger,recipe_link,images_bucket):
                                                          proteina=proteina)
 
             nutrition_information.save()
-            recipe_db.nutrition_information = nutrition_information.id
+            recipe_db.nutrition_information = nutrition_information
 
     except Exception as e:
         logger.error(e)
@@ -266,63 +227,47 @@ def extract_data_from_link(logger,recipe_link,images_bucket):
     ## recipe needs to be saved after foreign key's but before multiple to multiple relations
     # because to build these last one recipe needs to already have an id, wich is done by save()
 
-    # ingredients
-
+    # A recipe is only kept with all its ingredients and tags
     try:
-        if first_ingredients and first_ingredients != {}:
-            for item in first_ingredients:
-                helper = item.split("\n")
-                ingredient, created = Ingredient.get_or_create(name=helper[0])
-                if created:
-                    ingredient.save()
-
-                if len(helper) == 1:
-                    ingredient_quantity = IngredientQuantity(quantity_original="")
-                else:
-                    ingredient_quantity = IngredientQuantity(quantity_original=helper[1])
-                ingredient_quantity.ingredient = ingredient
-                ingredient_quantity.recipe = recipe_db
-                ingredient_quantity.save()
+        for item in first_ingredients:
+            name, _, quantity = item.partition("\n")
+            ingredient, _ = Ingredient.objects.get_or_create(name=name)
+            IngredientQuantity.objects.create(
+                ingredient=ingredient, recipe=recipe_db, quantity_original=quantity.split("\n")[0])
+        for t in tags:
+            tag, _ = Tag.objects.get_or_create(title=t)
+            recipe_db.tags.add(tag)
     except Exception as e:
-        recipe_db.delete_instance(recursive=True)
-        logger.error(e)
+        recipe_db.delete()
+        logger.error(f"Failed to save the ingredients or tags of {recipe_link}: {e}")
         return
 
-    # tags
+    logger.info(f"Added new recipe with ID: {recipe_db.id}")
 
-    try:
-        if tags and tags != []:
-            for t in tags:
-                tag, created = Tag.get_or_create(title=t)
-                tag.save()
-                recipe_db.tags.add(tag)
 
-    except Exception as e:
-        recipe_db.delete_instance(recursive=True)
-        logger.error("Something happened to tags")
-        logger.error(e)
-        return
+def get_max_records(task):
+    """How many recipes to extract: the owner job's threshold, or None for all."""
+    from apps.etl_app.models import ThresholdCondition
 
-    # finally build full object
-
-    recipe_db.save()
-    logger.info(f"Added new recipe whit ID: {recipe_db.id}")
+    condition = task.owner_job.stopping_condition if task.owner_job else None
+    return condition.threshold_value if isinstance(condition, ThresholdCondition) else None
 
 
 def pull_recipes(logger,task):
 
-    total_recipes = Recipe.select().count()
+    total_recipes = Recipe.objects.count()
     logger.info(f"Found {total_recipes} recipes on DB")
     logger.info("")
 
     counter = total_recipes
+    max_records = get_max_records(task)
 
     imgs_bucket = f"{task.company.imgs_bucket}/{DEFAULT_RECIPE_DIR}"
     
-    for recipe_link in Recipe_links.select().where(Recipe_links.id > total_recipes):
+    for recipe_link in Recipe_links.objects.filter(id__gt=total_recipes).order_by('id'):
         
 
-        if  counter == task.max_records:
+        if  counter == max_records:
             break
         
         extract_data_from_link(logger,recipe_link.link,imgs_bucket)
@@ -337,7 +282,7 @@ def check_if_all_recipes_links_on_db(logger):
     base_response = http_get(PINGO_DOCE_SEARCH_ALL_URL + str(1))
     site_json = json.loads(base_response.content)
     nr_results_site = int(site_json['data']['total'])
-    nr_results_db =  Recipe_links.select(fn.COUNT(Recipe_links.id)).scalar()
+    nr_results_db =  Recipe_links.objects.count()
     
     if nr_results_site != nr_results_db:
             return False,nr_results_db
@@ -352,7 +297,7 @@ def pull_recipe_links(logger,task):
     """ Checks if all recipe links are in database """
 
     all_in_db,nr_results_db = check_if_all_recipes_links_on_db(logger)
-    max_records = task.max_records if task.max_records else float('inf') # infinite positive
+    max_records = get_max_records(task) or float('inf')
     
     if all_in_db:
         return
@@ -371,8 +316,8 @@ def pull_recipe_links(logger,task):
         
         ##falta melhorar isto verificar que as paginas não ficaram a meio
         ##sinceramente não é necessario mas ficava com a logica certinha
-        page_number = int(Recipe_links.select().order_by(Recipe_links.id.desc()).get().page) + 1
-    except Exception:
+        page_number = int(Recipe_links.objects.latest('id').page) + 1
+    except Recipe_links.DoesNotExist:
         page_number = 1
 
     logger.info("")
@@ -417,7 +362,7 @@ def __extract_pingo_doce(logger, task):
     logger.info("")
     
     # Start the recipe extract database
-    start_recipe_extract_db(logger,task)
+    task = start_db(task, PINGO_DOCE_RECIPE_MODELS, extract_recipe_pingo_doce, logger=logger)
     logger.info("")
     
     # Get all recipes links

@@ -71,6 +71,14 @@ DEFAULT_RECIPE_DIR="recipes/"
 DEFAULT_INGREDIENTS_DIR="ingredients/"
 
 
+class LoadType(models.TextChoices):
+    CREATED = 'Create', 'Create'
+    CHANGED = 'Change', 'Change'
+    UNCHANGED = 'Unchange', 'Unchange'
+    DELETED = 'Delete', 'Delete'
+    NONE = 'None', 'None'
+
+
 class Measures(models.IntegerChoices):
     SOUP_SPOON = 20, 'Soup Spoon'
     TEA_SPOON = 5, 'Tea Spoon'

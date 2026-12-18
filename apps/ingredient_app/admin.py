@@ -1,5 +1,5 @@
 from django.contrib import admin
-from .models import Ingredient, Image, Tag
+from .models import Image, Ingredient, IngredientAuditLog, Tag
 
 
 # ---------------------------------------
@@ -25,8 +25,10 @@ class IngredientAdmin(admin.ModelAdmin):
         "size",
         "bulk_price",
         "size_type",
+        "verified",
     )
-    list_filter = ("brand", "company", "size_type")
+    readonly_fields = ("verified",)  # follows the audit logs
+    list_filter = ("brand", "company", "size_type", "verified")
     search_fields = ("title", "brand", "company", "description")
     inlines = [ImageInline]
 
@@ -41,6 +43,7 @@ class IngredientAdmin(admin.ModelAdmin):
                 "company",
                 "category",
                 "source_link",
+                "verified",
             )
         }),
         ("Size & Pricing", {
@@ -89,3 +92,42 @@ class ImageAdmin(admin.ModelAdmin):
 class TagAdmin(admin.ModelAdmin):
     list_display = ("id", "text", )
     search_fields = ("text",)
+
+
+# ---------------------------------------
+# AUDIT LOG ADMIN
+# ---------------------------------------
+@admin.register(IngredientAuditLog)
+class IngredientAuditLogAdmin(admin.ModelAdmin):
+    list_display = ("id", "ingredient", "type", "sub_type", "field", "task", "reviewed", "accepted")
+    list_filter = ("type", "reviewed", "accepted")
+    list_select_related = ("ingredient", "task")
+    search_fields = ("ingredient__title", "field")
+    actions = ("accept", "unaccept", "review", "unreview")
+
+    def has_add_permission(self, request):
+        return False  # written by the ETL
+
+    def has_change_permission(self, request, obj=None):
+        # Entries are read-only; the actions need the change permission.
+        return obj is None and super().has_change_permission(request)
+
+    @admin.action(description="Accept", permissions=["change"])
+    def accept(self, request, queryset):
+        self._apply(request, queryset, "accept")
+
+    @admin.action(description="Unaccept", permissions=["change"])
+    def unaccept(self, request, queryset):
+        self._apply(request, queryset, "unaccept")
+
+    @admin.action(description="Mark as reviewed", permissions=["change"])
+    def review(self, request, queryset):
+        self._apply(request, queryset, "review")
+
+    @admin.action(description="Mark as not reviewed", permissions=["change"])
+    def unreview(self, request, queryset):
+        self._apply(request, queryset, "unreview")
+
+    def _apply(self, request, queryset, action):
+        for audit_log in queryset.select_related("ingredient"):
+            getattr(audit_log, action)(changed_by=request.user)

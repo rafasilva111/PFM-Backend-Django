@@ -84,7 +84,7 @@ class _RecipeViewFunctionTestCase(_BaseViewFunctionTestCase):
 
 def audit_log_view_test_setup(self):
     self.recipe = create_test_recipe()
-    self.task = Task.objects.create(type=Task.TaskType.EMPTY)
+    self.task = Task.objects.create(type=Task.TaskType.EMPTY, company=self.company)
     self.audit_log = create_test_audit_log(self.recipe, self.task)
 
 class _AuditLogViewTestCase(_BaseViewTestCase):

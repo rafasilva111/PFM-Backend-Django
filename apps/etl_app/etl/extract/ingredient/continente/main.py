@@ -1,5 +1,6 @@
 # === Imports ===
-from apps.etl_app.etl.common.http import http_get
+from apps.etl_app.etl.common.threads import DatabaseThreadPoolExecutor
+from apps.etl_app.etl.common.images import download_image
 import concurrent.futures
 import random
 import threading
@@ -32,16 +33,14 @@ from apps.etl_app.functions import (
 )
 
 # === Model Lists ===
-from apps.etl_app.etl.extract.ingredient.continente.models import (
-    Image,
-    Ingredient,
-    IngredientLink,
-    IngredientTagThrough,
-    Tag,
-    database_proxy,
+from apps.etl_app.staging.db import close_staging_db, discard_after
+from apps.etl_app.staging.models import (
+    CONTINENTE_PRODUCT_MODELS,
+    ContinenteProduct as Ingredient,
+    ContinenteProductImage as Image,
+    ContinenteProductLink as IngredientLink,
+    ContinenteProductTag as Tag,
 )
-
-extract_models_ = [Ingredient, Tag, IngredientTagThrough, IngredientLink, Image]
 
 # === Scraping Configuration ===
 BASE_URL = "https://www.continente.pt"
@@ -186,7 +185,6 @@ def extract_ingredient_data(logger, task, driver, ingredient_link, sleep_time=DE
     # === STEP 7: EXTRACT GENERAL INFO =========================================
     ingredient_db = Ingredient()
     ingredient_db.link = ingredient_link
-    ingredient_db.company = COMPANY_NAME
 
     # Title
     title_el = html.find('h1', class_='pwc-h3 col-h3 product-name pwc-font--primary-extrabold mb-0')
@@ -280,18 +278,10 @@ def extract_ingredient_data(logger, task, driver, ingredient_link, sleep_time=DE
         img_source = f'{CONTINENTE_INGREDIENTS_IMAGES_FOLDER}/{file_storage}.png'
         image_db.path = img_source
         
-        if Image.select().where(Image.source_path ==image_source_link).exists():
+        if Image.objects.filter(source_path=image_source_link).exists():
             continue
         
-        try:
-            with open(img_source, "wb") as f:
-                f.write(http_get(image_source_link).content)
-        except Exception:
-            task.increment_warnings(
-                logger=logger,
-                message=f"Error while downloading image from {image_source_link} for ingredient {ingredient_db.title}",
-                stack_trace=traceback.format_exc()
-            )
+        if not download_image(logger, task, image_source_link, img_source):
             continue
         image_db.source_path = image_source_link
         image_db.ingredient = ingredient_db
@@ -308,7 +298,7 @@ def extract_ingredient_data(logger, task, driver, ingredient_link, sleep_time=DE
             if not tag_title:
                 continue
             tag_title_norm = unidecode.unidecode(tag_title).replace(" ", "_").lower()
-            tag, _ = Tag.get_or_create(title=tag_title_norm)
+            tag, _ = Tag.objects.get_or_create(title=tag_title_norm)
             ingredient_db.tags.add(tag)
     
 def extract_ingredient(logger, task_id, ingredient_link, first_time, stopping_offset, driver_pool):
@@ -467,13 +457,10 @@ def extract_ingredients(logger, task, threads):
     # === STEP 2: RETRIEVE INGREDIENT LINKS =====================================
     # If resuming a partial task, delete already-processed records beyond last step
     if task.step != 0:
-        instances_to_delete = Ingredient.select().where(Ingredient.id > task.step)
-        for ingredient in instances_to_delete:
-            ingredient.tags.clear()
-        Ingredient.delete().where(Ingredient.id > task.step).execute()
+        discard_after(Ingredient, task.step)
     
     # Retrieve ingredient links from the database, starting from the last processed step
-    ingredient_links = IngredientLink.select().where(IngredientLink.id > task.step)
+    ingredient_links = IngredientLink.objects.filter(id__gt=task.step).order_by('id')
     
     # Check if there are any ingredients to process
     total_ingredients = ingredient_links.count()
@@ -493,7 +480,7 @@ def extract_ingredients(logger, task, threads):
 
     # === STEP 4: PROCESS LINKS IN PARALLEL =====================================
     # Use a ThreadPoolExecutor for parallel processing
-    with concurrent.futures.ThreadPoolExecutor(max_workers=threads) as executor:
+    with DatabaseThreadPoolExecutor(max_workers=threads) as executor:
         futures = []
 
         # Submit tasks for each ingredient link
@@ -656,7 +643,7 @@ def extract_ingredients_links(logger, task):
 
     # If resuming a partial task, delete already-processed records beyond last step
     if task.step != 0:
-        IngredientLink.delete().where(IngredientLink.id > task.step).execute()
+        discard_after(IngredientLink, task.step)
         total_ingredients_links_already_done = task.step
 
 
@@ -761,7 +748,7 @@ def extract_ingredients_links(logger, task):
             links_added = 0
             for ing_link in ingredients_link:
                 link_url = ing_link.find("a")["href"]
-                IngredientLink.create(
+                IngredientLink.objects.create(
                     link=link_url,
                     page=start // PAGE_LINKS_OFFSET,
                     base_search_link=value,
@@ -799,7 +786,7 @@ def extract_ingredients_links(logger, task):
             break
 
     # === STEP 5: FINALIZE JOB ================================================
-    task.links = IngredientLink.select().count()
+    task.links = IngredientLink.objects.count()
     task.save()
 
     # === STEP 6: LOG FINAL STATISTICS ==========================================
@@ -842,12 +829,11 @@ def __extract_continente_ingredients(logger, task, resume):
     logger.info("")
     
     # Initialize or resume the ingredient database
-    task, database = start_db(
+    task = start_db(
         logger=logger,
         task=task,
-        models=extract_models_,
+        models=CONTINENTE_PRODUCT_MODELS,
         path=EXTRACT_CONTINENTE_INGREDIENTS_DB,
-        database_proxy=database_proxy,
         reset=not resume  # Reset DB only when not resuming
     )
     logger.info("")
@@ -877,7 +863,7 @@ def __extract_continente_ingredients(logger, task, resume):
     # === STEP 4: FINALIZATION ==================================================
     # Mark task as finished or paused depending on completion state
     if completed and l_completed:
-        task.finish(kill_celery_task=False)
+        task.finish()
         logger.info("✅ Task successfully completed.")
     else:
         task.pause()
@@ -887,6 +873,6 @@ def __extract_continente_ingredients(logger, task, resume):
     #task.kill_orphaned_firefox_instances()
 
     # Ensure WAL changes are fully written to the main database file
-    database.execute_sql('PRAGMA wal_checkpoint(FULL);')
+    close_staging_db(Ingredient.staging_db)
     
     return task

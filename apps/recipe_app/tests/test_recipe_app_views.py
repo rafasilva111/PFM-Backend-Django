@@ -66,13 +66,11 @@ class RecipeTableViewTest(_RecipeViewTestCase):
     
     url = reverse('recipes')
     template_name = 'recipe_app/recipe/table.html'
-    permission = "can_view_recipe_reports"
+    permission = "can_view_recipes"
     buttons = [DROPDOWN_DETAILS_BUTTON_ID, DROPDOWN_DELETE_BUTTON_ID]
     
     def setUp(self):
-        
-        super().setUp()
-        self.recipe = create_test_recipe()
+        super().setUp()  # creates self.recipe
      
     ##
     #   Testing View permissions
@@ -83,7 +81,7 @@ class RecipeTableViewTest(_RecipeViewTestCase):
         test_cases = [
             (self.placeholder_user, 403, False),
             (self.company_user, 403, False),
-            (self.normal_user, 403, True),  # has the permission, but normal accounts cannot use the dashboard
+            (self.normal_user, 403, False),  # normal (mobile) accounts cannot use the dashboard
             (self.company_staff_user, 200, True),
             (self.company_admin_user, 200, True),
             (self.app_staff_user, 200, True),
@@ -212,8 +210,14 @@ class RecipeDetailViewTest(_RecipeViewTestCase):
         # Ensure a test audit log exists
         self.assertIsNotNone(self.recipe)
         
-        # Create another test audit log to ensure multiple entries for off and on class atribute testing
-        self.assertFalse(self.recipe.verified)
+        # Two audit logs, one pending and one accepted + reviewed, so every
+        # accept/unaccept/review/unreview option has a row to appear on.
+        from apps.etl_app.models import Task
+        from apps.recipe_app.models import RecipeAuditLog
+        task = Task.objects.create(type=Task.TaskType.EMPTY, company=self.company)
+        create_test_audit_log(self.recipe, task)
+        done = create_test_audit_log(self.recipe, task)
+        RecipeAuditLog.objects.filter(pk=done.pk).update(accepted=True, reviewed=True)
         self.assertFalse(self.recipe.verified)
         
         # Define test cases with expected options
@@ -981,7 +985,7 @@ class RecipeReportTableViewTest(_RecipeReportViewTestCase):
         test_cases = [
             (self.placeholder_user, 403, False),
             (self.company_user, 403, False),
-            (self.normal_user, 403, True),  # has the permission, but normal accounts cannot use the dashboard
+            (self.normal_user, 403, False),  # normal (mobile) accounts cannot use the dashboard
             (self.company_staff_user, 200, True),
             (self.company_admin_user, 200, True),
             (self.app_staff_user, 200, True),
@@ -1001,15 +1005,9 @@ class RecipeReportTableViewTest(_RecipeReportViewTestCase):
         # Create a test recipe report
         create_test_recipe_report(self.recipe, self.normal_user)
         
-        # Access the recipe report table view
+        # Normal (mobile) accounts cannot use the dashboard; they see their reports through the API.
         response = self.client.get(self.url)
-        
-        # Check that the response is 200 OK
-        self.assertEqual(response.status_code, 200)
-        
-        # Check if User has permission to only view his own recipe reports
-        self.assertIn('page_obj', response.context)
-        self.assertEqual(len(response.context['page_obj']), 1)  # Normal user should
+        self.assertEqual(response.status_code, 403)
         
     def test_company_staff_user_permissions(self):
         """Test that a company user cannot view the recipe reports."""
@@ -1161,20 +1159,18 @@ class RecipeReportTableViewTest(_RecipeReportViewTestCase):
 class RecipeReportCreateViewTest(_RecipeReportViewTestCase):
     
     url = reverse('recipe_report_create')
-    template_name = 'recipe_app/recipe_report/create.html'
-        
-    def setUp(self):
-        super().setUp()
-        self.permission_ = perm_string(Permission.objects.get(codename=self.permission))   
+    template_name = 'recipe_app/report/create.html'
+    permission = "can_create_recipe_report"
 
 class RecipeReportDetailViewTest(_RecipeReportViewTestCase):
     
+    permission = "can_view_recipe_report"
+
     def setUp(self):
         super().setUp()
-        self.permission_ = perm_string(Permission.objects.get(codename=self.permission))  
-        self.report_id = 1
+        self.report_id = self.recipe_report.id
         self.url = reverse('recipe_report_detail', kwargs={'id': self.report_id})
-        self.template_name = 'recipe_app/recipe_report/detail.html'
+        self.template_name = 'recipe_app/report/detail.html'
     
         
 ##
@@ -1291,3 +1287,28 @@ class RecipeReportUnreviewViewFunctionTest(_RecipeReportViewFunctionTestCase):
         self.assertFalse(self.recipe_report.reviewed)
         
   
+
+class RecipeReportCreateFlowTest(_RecipeReportViewTestCase):
+    """Creating a report through the dashboard form, and company scoping of the detail page."""
+
+    def test_create_report_sets_reporter_and_redirects(self):
+        from apps.recipe_app.models import RecipeReport
+        recipe = create_test_recipe(self.company, self.app_admin_user)
+        self.client.force_login(self.app_staff_user)
+        response = self.client.post(reverse('recipe_report_create'), {
+            'title': 'Wrong kcal', 'message': 'Energy looks off', 'type': 'NutritionInformation',
+            'recipe': recipe.id, 'user': self.app_admin_user.id,  # a posted user is ignored
+        })
+        report = RecipeReport.objects.get(title='Wrong kcal')
+        self.assertRedirects(response, reverse('recipe_report_detail', args=[report.id]))
+        self.assertEqual(report.user, self.app_staff_user)
+
+    def test_detail_hides_other_companies_reports(self):
+        from apps.common.tests.functions import create_test_company
+        other = create_test_company(name="Other Co")
+        foreign = create_test_recipe_report(create_test_recipe(other), self.app_admin_user)
+        self.client.force_login(self.company_admin_user)
+        self.assertEqual(self.client.get(reverse('recipe_report_detail', args=[foreign.id])).status_code, 404)
+        self.client.force_login(self.app_admin_user)
+        response = self.client.get(reverse('recipe_report_detail', args=[foreign.id]))
+        self.assertContains(response, foreign.title)

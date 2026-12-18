@@ -2,11 +2,13 @@
 import threading
 import json
 import os
-from playhouse.shortcuts import model_to_dict
-import google.generativeai as genai
 import concurrent.futures
+import traceback
+
+from django.db import transaction
 
 # === Custom Functions and Constants ===
+from apps.etl_app.etl.common.threads import DatabaseThreadPoolExecutor
 from apps.etl_app.functions import (
     start_db,
     check_if_task_stopped,
@@ -17,54 +19,23 @@ from apps.etl_app.functions import (
     print_sub_header,
 )
 from apps.etl_app.constants import TRANSFORM_CONTINENTE_RECIPES_DB, eu_reference_intake
-from apps.etl_app.etl.extract.recipe.continente.models import (
-    database_proxy as database_proxy_E,
-    Recipe as Recipe_E,
-    RecipeLink as RecipeLink_E,
-    NutritionInformation as NutritionInformation_E,
-    Ingredient as Ingredient_E,
-    Tag as Tag_E,
-    UsefulTool as UsefulTool_E,
-)
-from apps.etl_app.etl.transform.recipe.models import (
-    database_proxy,
-    Recipe as Recipe_T,
-    NutritionInformation as NutritionInformation_T,
-    Ingredient as Ingredient_T,
-    Tag as Tag_T,
-    IngredientQuantity as IngredientQuantity_T,
-    UsefulTool as UsefulTool_T,
+from apps.etl_app.staging.db import discard_after
+from apps.etl_app.staging.models import (
+    CONTINENTE_RECIPE_MODELS,
+    TRANSFORMED_RECIPE_MODELS,
+    ContinenteRecipe as Recipe_E,
+    TransformedIngredientQuantity as IngredientQuantity_T,
+    TransformedNutrition as NutritionInformation_T,
+    TransformedRecipe as Recipe_T,
+    TransformedRecipeIngredient as Ingredient_T,
+    TransformedTag as Tag_T,
+    TransformedUsefulTool as UsefulTool_T,
 )
 from apps.etl_app.etl.transform.recipe.continente.functions import (
     normalize_time,
     normalize_portion,
     normalize_quantity,
 )
-from apps.etl_app.decorators import retry_on_db_lock
-import traceback
-# === Through Models for M2M Relationships ===
-recipeTagThrough_E = Recipe_E.tags.get_through_model()
-recipeTagThrough_T = Recipe_T.tags.get_through_model()
-
-# === Model Lists ===
-extract_models_ = [
-    Recipe_E,
-    RecipeLink_E,
-    NutritionInformation_E,
-    Ingredient_E,
-    Tag_E,
-    UsefulTool_E,
-    recipeTagThrough_E,
-]
-transform_models_ = [
-    Recipe_T,
-    Ingredient_T,
-    Tag_T,
-    IngredientQuantity_T,
-    NutritionInformation_T,
-    UsefulTool_T,
-    recipeTagThrough_T,
-]
 
 # === Configuration ===
 MAX_THREADS = 2
@@ -123,8 +94,7 @@ Now, here's the actual input to process:
 Only return the JSON output. No explanation.
 """
 
-@retry_on_db_lock
-def transform_recipe(logger, task, instance, stopping_offset, db):
+def transform_recipe(logger, task, instance, stopping_offset):
     """
     Transforms a single extracted recipe into the normalized format.
 
@@ -162,7 +132,7 @@ def transform_recipe(logger, task, instance, stopping_offset, db):
         logger.info(f"[Thread {threading.current_thread().name}] Stopping condition reached at Recipe ID {instance.id}.")
         return False, True
     try:
-        with db.atomic():
+        with transaction.atomic(using=Recipe_T.staging_db):
             # === STEP 2: LOG START =====================================================
             logger.info(f"[Thread {threading.current_thread().name}] Transforming Recipe {instance.id}.")
 
@@ -191,15 +161,12 @@ def transform_recipe(logger, task, instance, stopping_offset, db):
             _instance.save()
 
             # === STEP 5: PROCESS TAGS ==================================================
-            for tag in instance.tags:
-                _tag, created = Tag_T.get_or_create(text=tag.text)
-                if created:
-                    _tag.save()
-                _tag.recipe.add(_instance)
-                _tag.save()
+            for tag in instance.tags.all():
+                _tag, _ = Tag_T.objects.get_or_create(text=tag.text)
+                _instance.tags.add(_tag)
 
             # === STEP 6: PROCESS USEFUL TOOLS ==========================================
-            for useful_tool in instance.useful_tools:
+            for useful_tool in instance.useful_tools.all():
                 _useful_tool = UsefulTool_T()
                 _useful_tool.text = useful_tool.text
                 _useful_tool.recipe = _instance
@@ -237,7 +204,7 @@ def transform_recipe(logger, task, instance, stopping_offset, db):
                 _instance.save()
 
             # === STEP 8: PROCESS INGREDIENTS ===========================================
-            for ingredient in instance.ingredients:
+            for ingredient in instance.ingredients.all():
                 _ingredient_quantity = IngredientQuantity_T()
                 _ingredient_quantity.quantity_original = ingredient.text
                 (
@@ -260,7 +227,7 @@ def transform_recipe(logger, task, instance, stopping_offset, db):
                     _instance.save()
                     _ingredient = "Unknown Ingredient"
 
-                _ingredient, created = Ingredient_T.get_or_create(name=_ingredient)
+                _ingredient, _ = Ingredient_T.objects.get_or_create(name=_ingredient)
                 _ingredient_quantity.ingredient = _ingredient
                 _ingredient_quantity.save()
             
@@ -274,7 +241,7 @@ def transform_recipe(logger, task, instance, stopping_offset, db):
             return True, False
         
     except StoppingConditionTriggered:
-        # Peewee automatically rolls back the transaction
+        # The transaction was rolled back
         return False, True
 
     except Exception as e:
@@ -287,7 +254,7 @@ def transform_recipe(logger, task, instance, stopping_offset, db):
         return False, False
     
 
-def transform_recipes(logger, task, threads, database):
+def transform_recipes(logger, task, threads):
     """
     Transform extracted recipes into normalized format using parallel processing.
 
@@ -345,13 +312,10 @@ def transform_recipes(logger, task, threads, database):
     # === STEP 2: RETRIEVE RECIPES =====================================
     # If resuming a partial task, delete already-processed records beyond last step
     if task.step != 0:
-        instances_to_delete = Recipe_T.select().where(Recipe_T.id > task.step)
-        for ingredient in instances_to_delete:
-            ingredient.tags.clear()
-        Recipe_T.delete().where(Recipe_T.id > task.step).execute()
+        discard_after(Recipe_T, task.step)
 
     # Retrieve recipes to process starting from the current step
-    instances_to_process = Recipe_E.select().where(Recipe_E.id > task.step)
+    instances_to_process = Recipe_E.objects.filter(id__gt=task.step).order_by('id')
     
     # Check if there are any recipes to process
     total_instances = instances_to_process.count()
@@ -367,7 +331,7 @@ def transform_recipes(logger, task, threads, database):
     # Declare a set for extra thread safety if needed
     processed_instances = set()
     # Use ThreadPoolExecutor for parallel transformation
-    with concurrent.futures.ThreadPoolExecutor(max_workers=threads) as executor:
+    with DatabaseThreadPoolExecutor(max_workers=threads) as executor:
         futures = []
 
         # Submit transformation tasks for each recipe
@@ -383,7 +347,7 @@ def transform_recipes(logger, task, threads, database):
             processed_instances.add(instance.id)
             
             # Add the future to the list
-            futures.append(executor.submit(transform_recipe, logger, task, instance, OFFSET, database))
+            futures.append(executor.submit(transform_recipe, logger, task, instance, OFFSET))
 
         try:
             # Process completed futures as they finish
@@ -425,20 +389,25 @@ def transform_recipes(logger, task, threads, database):
     
     return task, completed
 
-def tansform_recipes_ai(logger, task):
+def transform_recipes_ai(logger, task):
     
     logger.info("Starting AI Transformation of invalid Recipes...")
     ingredient_dicts = []
-    for recipe in Recipe_T.select().where(Recipe_T.valid == False):
+    for recipe in Recipe_T.objects.filter(valid=False):
         recipe.valid = True
         recipe.save()
-        for ingredient in recipe.ingredients:
+        for ingredient in recipe.ingredients.select_related('ingredient'):
             if not ingredient.quantity_normalized and not ingredient.units_normalized:
                 # Mark the ingredient for AI
                 ingredient.ai = True
                 ingredient.save()
                 
-                ingredient_dict = model_to_dict(ingredient, backrefs=True, recurse=True, exclude=[IngredientQuantity_T.recipe])
+                ingredient_dict = {
+                    field: getattr(ingredient, field) for field in (
+                        "id", "quantity_original", "quantity_tempered", "quantity_normalized",
+                        "units_normalized", "extra_quantity", "extra_units")
+                }
+                ingredient_dict["ingredient"] = {"id": ingredient.ingredient.id, "name": ingredient.ingredient.name}
                 ingredient_dicts.append(ingredient_dict)
                 
     if not ingredient_dicts:
@@ -448,37 +417,34 @@ def tansform_recipes_ai(logger, task):
     
     ingredients_json = json.dumps(ingredient_dicts, ensure_ascii=False, indent=4)
    
-    # Configure API Key
-    genai.configure(api_key=os.environ.get("GEMINI_API_KEY", ""))
-
-    # Create the model
-    model = genai.GenerativeModel(model_name="gemini-1.5-flash")
+    # Imported here: only this optional step needs the SDK
+    from google import genai
+    client = genai.Client(api_key=os.environ.get("GEMINI_API_KEY", ""))
 
     # Prompt string
     prompt = PROMPT_TEMPLATE.format(input_data=ingredients_json)
     
     # Make the request
-    response = model.generate_content(prompt)
+    response = client.models.generate_content(
+        model=os.environ.get("GEMINI_MODEL", "gemini-2.5-flash"), contents=prompt)
     
     # Parse the response
     clean = strip_markdown_json(response.text)
     result = json.loads(clean)
     
     for key, value in result.items():
-        
-        ingredient_quantity = IngredientQuantity_T.get_or_none(int(key))
-        ingredient_quantity.ai = True
-        
+        ingredient_quantity = IngredientQuantity_T.objects.filter(id=int(key)).first()
         if not ingredient_quantity:
             logger.warning(f"Ingredient Quantity with ID {key} not found in the database.")
             continue
-        
+
+        ingredient, _ = Ingredient_T.objects.get_or_create(name=value.get("ingredient_name"))
+        ingredient_quantity.ai = True
         ingredient_quantity.quantity_normalized = value.get("quantity_normalized")
         ingredient_quantity.units_normalized = value.get("units_normalized")
-        ingredient, created = Ingredient_T.get_or_create(name = value.get("ingredient_name"))
         ingredient_quantity.ingredient = ingredient
         ingredient_quantity.save()
-        
+
     logger.info("")
     
     return task
@@ -511,21 +477,19 @@ def __transform_continente_recipes(logger, task, resume):
     logger.info("")
 
     # Initialize or resume the transformation database
-    task, database = start_db(
+    task = start_db(
         logger=logger,
         task=task,
-        models=transform_models_,
+        models=TRANSFORMED_RECIPE_MODELS,
         path=TRANSFORM_CONTINENTE_RECIPES_DB,
-        database_proxy=database_proxy,
         reset=not resume
     )
 
     # Initialize or resume the extraction database
-    task, database = start_sub_db(
+    start_sub_db(
         logger=logger,
         task=task,
-        models=extract_models_,
-        database_proxy=database_proxy_E
+        models=CONTINENTE_RECIPE_MODELS,
     )
 
     # Configure threading and task properties
@@ -536,14 +500,14 @@ def __transform_continente_recipes(logger, task, resume):
     logger.info("")
 
     # === STEP 1: TRANSFORMATION ================================================
-    task.items_expected = Recipe_E.select().count()
+    task.items_expected = Recipe_E.objects.count()
     task.save()
 
     # Transform extracted recipes in parallel
-    task, completed = transform_recipes(logger, task, threads, database)
+    task, completed = transform_recipes(logger, task, threads)
 
     # Optionally apply AI-based transformations for invalid ingredients
-    # task = tansform_recipes_ai(logger, task)
+    # task = transform_recipes_ai(logger, task)
 
     # === STEP 2: SUMMARY & LOGGING =============================================
     logger.info("Transformation Summary:")
@@ -556,7 +520,7 @@ def __transform_continente_recipes(logger, task, resume):
 
     # === STEP 3: FINALIZATION ==================================================
     if completed:
-        task.finish(kill_celery_task=False)
+        task.finish()
         logger.info("✅ Task successfully completed.")
     else:
         task.pause()

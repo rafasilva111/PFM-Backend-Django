@@ -80,6 +80,17 @@ class LoginSerializer(serializers.Serializer):
         }
     )
 
+class GoogleTokenSerializer(serializers.Serializer):
+    id_token = serializers.CharField(
+        max_length=8192,
+        required=True,
+        error_messages={
+            'required': 'Please provide the Google ID token.',
+            'blank': 'Please provide the Google ID token.',
+            'max_length': 'The Google ID token is too long.'
+        }
+    )
+
 class LogoutSerializer(serializers.Serializer):
     refresh = serializers.CharField(
         max_length=255,

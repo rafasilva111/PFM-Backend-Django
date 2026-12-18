@@ -5,7 +5,7 @@
 # Build: docker build -f DockerFiles/Dockerfile --target web .
 
 # ---------------------------------------------------------------------------
-FROM python:3.12.11-slim-bookworm AS base
+FROM python:3.15.3-slim-bookworm AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

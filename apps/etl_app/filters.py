@@ -9,7 +9,7 @@
 #
 
 from django import forms
-from django_filters import FilterSet, DateRangeFilter, DateFilter,ChoiceFilter,ModelChoiceFilter
+from django_filters import FilterSet, DateRangeFilter, ChoiceFilter,ModelChoiceFilter
 
 
 ###

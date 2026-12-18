@@ -13,7 +13,8 @@ from django.urls import  path
 #
 
 from apps.etl_app.views import JobTableView, JobCreateView , JobDetailView, JobEditView, job_delete, job_enable, job_disable, job_force_start,job_issues_data\
-    , TaskTableView, TaskDetailView, TaskCreateView, TaskEditView, task_delete, task_restart, task_cancel, task_pause, task_resume, download_log, download_db
+    , TaskTableView, TaskDetailView, TaskCreateView, TaskEditView, task_delete, task_restart, task_cancel, task_pause, task_resume, download_log, download_db,\
+    job_log_download, job_log_clear, task_log_clear
 
 
 ###
@@ -36,8 +37,8 @@ urlpatterns = [
     path("job/<int:id>/enable", job_enable, name="job_enable"),
     path("job/<int:id>/disable", job_disable, name="job_disable"),
     path("job/<int:id>/delete", job_delete, name="job_delete"),
-    path("job/<int:id>/log/clear", download_log, name="job_log_clear"),
-    path("job/<int:id>/log/download", download_log, name="job_log_download"),
+    path("job/<int:id>/log/clear", job_log_clear, name="job_log_clear"),
+    path("job/<int:id>/log/download", job_log_download, name="job_log_download"),
     path("job/<int:id>/issues/data", job_issues_data, name="job_issues_data"),
     
     ###
@@ -53,7 +54,7 @@ urlpatterns = [
     path("task/<int:id>/pause", task_pause, name="task_pause"),
     path("task/<int:id>/resume", task_resume, name="task_resume"),
     path("task/<int:id>/delete", task_delete, name="task_delete"),
-    path("task/<int:id>/log/clear", download_log, name="task_log_clear"),
+    path("task/<int:id>/log/clear", task_log_clear, name="task_log_clear"),
     path("task/<int:id>/log/download", download_log, name="task_log_download"),
     path("task/<int:id>/db/download", download_db, name="task_db_download"),
 
@@ -61,6 +62,4 @@ urlpatterns = [
     ##
     #   Miscellaneous
     ##
-    
-    path("terms", TaskTableView.as_view(), name="terms"),
 ]

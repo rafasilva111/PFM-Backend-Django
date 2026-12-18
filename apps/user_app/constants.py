@@ -34,7 +34,7 @@ GROUPS_PERMISSIONS = {
         # Task permissions
         "can_view_task","can_view_tasks","can_restart_task", "can_cancel_task", "can_pause_task", "can_resume_task",
         # Job permissions
-        "can_view_job","can_view_jobs", "can_pause_job", "can_resume_job" ,
+        "can_view_job","can_view_jobs", "can_enable_job", "can_disable_job",
         # Recipe permissions
         "can_view_recipe","can_view_recipes", "can_edit_recipe", "can_verify_recipe",
         # Recipe Audit Log permissions
@@ -48,11 +48,11 @@ GROUPS_PERMISSIONS = {
         # Company permissions
         "can_view_company","can_view_companies","can_create_company","can_edit_company","can_delete_company",
         # Invite permissions
-        "can_view_invite","can_view_invites","can_edit_invite","can_delete_invite",
+        "can_view_invite","can_view_invites","can_edit_invite","can_delete_invite","can_resend_invite",
         # Task permissions
         "can_view_task","can_view_tasks","can_restart_task", "can_cancel_task", "can_create_task","can_edit_task","can_delete_task", "can_pause_task", "can_resume_task",
         # Job permissions
-        "can_view_job","can_view_jobs", "can_create_job","can_edit_job","can_delete_job", "can_pause_job", "can_resume_job",
+        "can_view_job","can_view_jobs", "can_create_job","can_edit_job","can_delete_job", "can_enable_job", "can_disable_job", "can_force_start_job",
         # Recipe permissions
         "can_view_recipe","can_view_recipes", "can_edit_recipe", "can_delete_recipe", "can_verify_recipe",
         # Recipe Audit Log permissions

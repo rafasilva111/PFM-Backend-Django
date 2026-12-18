@@ -1,27 +1,16 @@
 # === Imports ===
 
-import pickle
+from apps.etl_app.etl.common.serialization import loads_blob
 import traceback
-import concurrent.futures
-import threading
 
 # === Custom Functions and Constants ===
 from apps.common.constants import FIREBASE_STORAGE_COMPANY_BUCKET, COMPANY_CONTINENTE
 from apps.common.functions import send_image_to_firebase, lower_and_underscore
-from apps.recipe_app.serializers import RecipeSerializer
-from apps.recipe_app.models import RecipeAuditLog, Recipe, Tag, UsefulTool, Preparation, Ingredient, IngredientQuantity, NutritionInformation
-from apps.etl_app.etl.transform.recipe.models import database_proxy, Recipe as Recipe_T,  NutritionInformation as NutritionInformation_T, Ingredient as Ingredient_T, Tag as Tag_T, UsefulTool as UsefulTool_T, IngredientQuantity as IngredientQuantity_T
+from apps.recipe_app.models import RecipeAuditLog, Tag, UsefulTool, Preparation, Ingredient, IngredientQuantity, NutritionInformation
+from apps.etl_app.etl.transform.recipe.models import Recipe as Recipe_T,  NutritionInformation as NutritionInformation_T, Ingredient as Ingredient_T, Tag as Tag_T, UsefulTool as UsefulTool_T, IngredientQuantity as IngredientQuantity_T
 from apps.etl_app.functions import (
-    start_db,
-    check_if_task_stopped,
-    check_task_stopping_condition,
-    start_sub_db,
-    print_header,
-    print_sub_header,
-    retry_db_operation,
     add_many_to_many,
 )
-from django.db import models
 
 " Define the through model for Recipe and Tag relationship "
 recipeTagThrough_T = Recipe_T.tags.get_through_model()
@@ -114,7 +103,7 @@ def persist_ingredient(logger, task, recipe, recipe_t):
     )
 
     # === STEP 4: PREPARATION STEPS ==========================================
-    preparation_list = pickle.loads(recipe_t["preparation"])
+    preparation_list = loads_blob(recipe_t["preparation"])
 
     Preparation.objects.bulk_create([
         Preparation(

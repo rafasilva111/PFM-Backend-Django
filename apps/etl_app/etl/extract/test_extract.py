@@ -1,3 +1,8 @@
+import pytest
+
+# Live scrapes of continente.pt: opt-in with `pytest -m network`.
+pytestmark = pytest.mark.network
+
 
 ###
 #       General imports
@@ -9,15 +14,10 @@
 #
 
 from django.test import TestCase
-from django.urls import reverse
-from django.utils import timezone
-from django.test import RequestFactory
 
 ##
 #   Extras
 #
-from datetime import datetime
-import inspect
 
 
 ###
@@ -29,9 +29,9 @@ import inspect
 #   Models
 #
 
-from apps.user_app.models import User,Company
+from apps.user_app.models import User
 from apps.etl_app.models import Task, Job, ThresholdCondition
-from apps.recipe_app.models import Recipe, RecipeAuditLog, Ingredient, IngredientQuantity, NutritionInformation, Tag, UsefulTool, Preparation
+from apps.recipe_app.models import Recipe, RecipeAuditLog, Ingredient
 
 ##
 #   Serializers
@@ -48,7 +48,6 @@ from apps.recipe_app.models import Recipe, RecipeAuditLog, Ingredient, Ingredien
 #
 
 from apps.common.tests.functions import print_prologue
-from apps.etl_app.tasks import _reap_zombie_tasks
 from apps.etl_app.functions import start_db
 
 ##
@@ -58,7 +57,7 @@ from apps.etl_app.functions import start_db
 from apps.common.constants import COMPANY_CONTINENTE, COMPANY_CONTINENTE_DEFAULT_USER_PASSWORD
 from apps.common.tests.constants import *
 from apps.common.models import ProcessType
-from django.test import TestCase
+from django.test import TestCase, TransactionTestCase
 from apps.common.tests.functions import create_test_company, create_test_task, create_test_users
 
 
@@ -68,8 +67,6 @@ from apps.common.tests.functions import create_test_company, create_test_task, c
 #   
 ##
 
-from apps.etl_app.views import TaskTableView
-from unittest.mock import patch, MagicMock
 
 
 
@@ -86,7 +83,7 @@ from apps.etl_app.etl.extract.recipe.continente.main import extract_models_ as r
 from apps.etl_app.etl.extract.recipe.continente.models import Recipe as ExtractContinenteRecipe, RecipeLink as ExtractContinenteRecipeLink, database_proxy as recipe_continenete_extract_database_proxy
 
 
-class TaskExtractRecipesContinenteTestCase(TestCase):
+class TaskExtractRecipesContinenteTestCase(TransactionTestCase):
     
     base_threshold_value = 10
     
@@ -197,7 +194,7 @@ class TaskExtractRecipesContinenteTestCase(TestCase):
             r"\[\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}\] \[INFO\] === Extracting Recipe Categories Completed ===",
             r"\[\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}\] \[INFO\] === Extracting Recipe Links For Each Category ===",
             r"\[\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}\] \[INFO\] → Category: .+ \(\d+/\d+\)",
-            r"\[\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}\] \[INFO\] Category contains \d+ ingredients\.",
+            r"\[\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}\] \[INFO\] Category contains \d+ recipes\.",
             r"\[\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}\] \[INFO\] Stopping condition reached at \d+ links\.",
             r"\[\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}\] \[INFO\] Scraped \d+ new recipes\.",
             r"\[\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}\] \[INFO\] === Extracting Recipe Links Completed ===",
@@ -205,7 +202,7 @@ class TaskExtractRecipesContinenteTestCase(TestCase):
             # Parallel extraction
             r"\[\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}\] \[INFO\] === === Starting Parallel Recipe Extraction === ===",
             r"\[\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}\] \[INFO\] Found \d+ RECIPES to EXTRACT\.",
-            r"\[\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}\] \[INFO\] \[Thread MainThread\] Processing Recipe Link ID \d+ from https://feed\.continente\.pt/receitas/.+",
+            r"\[\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}\] \[INFO\] \[Thread [^\]]+\] Processing Recipe Link ID \d+ from https://feed\.continente\.pt/receitas/.+",
             r"\[\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}\] \[INFO\] Stopping condition reached at \d+ processed recipes.",
             r"\[\d{2}/\d{2}/\d{4} \d{2}:\d{2}:\d{2}\] \[INFO\] === === Parallel Recipe Extraction Completed === ===",
 
@@ -724,62 +721,3 @@ class TaskLoadRecipesTestCase(TestCase):
         self.assertEqual(tag_updated, 1)
         nutrition_informationg_updated = audit_logs.filter(field = "nutrition_information").count()
         self.assertEqual(nutrition_informationg_updated, 1)
-    
-        
-    
-          
-class ReapZombieTaskTestCase(TestCase):
-    
-    
-    
-    ##
-    #   Testing View permissions
-    #
-    def test_reap_zombie_tasks_with_zombie_celery_ids(self):
-        """Test that _reap_zombie_tasks cancels tasks with celery_task_id not in Celery active list."""
-        print_prologue()
-
-        # Create a running task with celery_task_id not in Celery
-        zombie_task = Task.objects.create(type=Task.TaskType.EMPTY, status=Task.Status.RUNNING, celery_task_id='zombie456')
-
-        # Patch Celery inspect to return no active tasks
-        with patch('apps.etl_app.tasks.app.control.inspect') as mock_inspect:
-            mock_inspect.return_value.active.return_value = {'worker1': []}
-            # Patch cancel method to track calls
-            with patch.object(Task, 'cancel', autospec=True) as mock_cancel:
-                count = _reap_zombie_tasks()
-                mock_cancel.assert_any_call(zombie_task)
-                self.assertGreaterEqual(count, 1)
-
-    def test_reap_zombie_tasks_no_running_tasks(self):
-        """Test _reap_zombie_tasks when there are no running tasks."""
-        print_prologue()
-
-        # Ensure no running tasks
-        Task.objects.all().delete()
-
-        with patch('apps.etl_app.tasks.app.control.inspect') as mock_inspect:
-            mock_inspect.return_value.active.return_value = {}
-            count = _reap_zombie_tasks()
-            self.assertEqual(count, 0)
-
-    def test_reap_zombie_tasks_handles_multiple_workers(self):
-        """Test _reap_zombie_tasks with multiple Celery workers."""
-        print_prologue()
-
-        # Create running tasks
-        t1 = Task.objects.create(type=Task.TaskType.EMPTY, status=Task.Status.RUNNING, celery_task_id='id1')
-        t2 = Task.objects.create(type=Task.TaskType.EMPTY, status=Task.Status.RUNNING, celery_task_id='id2')
-        t3 = Task.objects.create(type=Task.TaskType.EMPTY, status=Task.Status.RUNNING, celery_task_id='id3')
-
-        with patch('apps.etl_app.tasks.app.control.inspect') as mock_inspect, \
-             patch.object(Task, 'cancel', autospec=True) as mock_cancel:
-            mock_inspect.return_value.active.return_value = {
-                'worker1': [{'id': 'id1'}],
-                'worker2': [{'id': 'id2'}]
-            }
-            count = _reap_zombie_tasks()
-            # Only t3 should be canceled
-            mock_cancel.assert_any_call(t3)
-            self.assertEqual(mock_cancel.call_count, 1)
-            self.assertEqual(count, 1)

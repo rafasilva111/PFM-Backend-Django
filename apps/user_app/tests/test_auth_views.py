@@ -1,3 +1,4 @@
+from django.core.cache import cache
 
 ###
 #       General imports
@@ -11,14 +12,12 @@
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
-from django.contrib.auth.models import Group, Permission
 from django.test import override_settings
 
 ##
 #   Extras
 #
 
-import inspect
 
 
 ###
@@ -73,12 +72,17 @@ class LoginViewTest(TestCase):
     def setUp(self):
         """Set up a user for testing."""
                 
+        # Login attempts are rate limited per IP and per account (cache-backed).
+        cache.clear()
+
+        # Only staff / company / admin accounts may use the dashboard.
         self.user = User.objects.create_user(
             email=USER_EMAIL,
             password=USER_PASSWORD,
             birth_date=timezone.now(),
+            type=User.UserType.APP_STAFF,
         )
-        self.login_url = reverse('login')  # Assuming the URL name for login is 'login'
+        self.login_url = reverse('login')  # Assuming the URL name for login is 'login''
 
     def test_page_renders_correctly(self):
         """Test that the login page renders with correct template and content."""
@@ -93,6 +97,28 @@ class LoginViewTest(TestCase):
         print("\n")
     
     
+    @override_settings(DEBUG=True)
+    def test_login_refused_for_non_dashboard_account(self):
+        """Mobile (normal) accounts cannot log into the dashboard."""
+        User.objects.create_user(email="normal@example.com", password=USER_PASSWORD, birth_date=timezone.now())
+        response = self.client.post(self.login_url, {
+            'email': "normal@example.com",
+            'password': USER_PASSWORD,
+            'g-recaptcha-response': 'PASSED',
+        })
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn('_auth_user_id', self.client.session)
+
+    @override_settings(DEBUG=True)
+    def test_login_is_rate_limited_per_account(self):
+        for _ in range(5):
+            self.client.post(self.login_url, {'email': USER_EMAIL, 'password': 'wrong', 'g-recaptcha-response': 'PASSED'})
+        response = self.client.post(self.login_url, {
+            'email': USER_EMAIL, 'password': USER_PASSWORD, 'g-recaptcha-response': 'PASSED',
+        })
+        self.assertNotIn('_auth_user_id', self.client.session)
+        self.assertIn(response.status_code, (200, 403, 429))
+
     @override_settings(DEBUG=True)  
     def test_login_credentials_None(self):
         """Test that the form shows errors if no credentials are submitted."""
@@ -206,7 +232,7 @@ class LoginViewTest(TestCase):
 class LogoutViewTest(TestCase):
     def setUp(self):
         """Set up a user for testing."""
-
+        from apps.user_app.models import User
         self.user = User.objects.create_user(
             email=USER_EMAIL,
             password=USER_PASSWORD,

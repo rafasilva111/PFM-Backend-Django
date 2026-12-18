@@ -1,0 +1,7 @@
+-c base.txt
+-r base.in
+sphinx>=8.1
+sphinx-autoapi>=3.6
+sphinx-autobuild>=2024.10.3
+sphinx-gallery>=0.19
+sphinx-rtd-theme>=3.0

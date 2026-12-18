@@ -1,4 +1,5 @@
-from django.core.management.base import BaseCommand
+from django.conf import settings
+from django.core.management.base import BaseCommand, CommandError
 from apps.user_app.models import User,Company
 from apps.common.tests.constants import *
 
@@ -6,10 +7,13 @@ class Command(BaseCommand):
     help = 'Create the default company if it does not exist'
 
     def handle(self, *args, **kwargs):
+        # These accounts use passwords that are committed to the repository.
+        if settings.ENVIRONMENT == "production":
+            raise CommandError("create_test_users refuses to run with ENVIRONMENT=production.")
         
         # Check if the default company exists
         try:
-            default_company = Company.objects.get(
+            Company.objects.get(
                 name='Goodbites'
             )
         except Company.DoesNotExist:

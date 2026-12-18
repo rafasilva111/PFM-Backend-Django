@@ -5,7 +5,6 @@ from django.contrib.auth.models import (
     AbstractBaseUser,
     PermissionsMixin,
     Permission,
-    Group,
 )
 from django.utils import timezone
 from django.utils.translation import gettext_lazy
@@ -157,41 +156,32 @@ class User(AbstractBaseUser, PermissionsMixin):
     is_active = models.BooleanField(default=True)
     is_staff = models.BooleanField(default=False)
     is_superuser = models.BooleanField(default=False)
-    security_group = models.ManyToManyField(Group, related_name="users", blank=True)
     user_permissions = models.ManyToManyField(
         Permission, related_name="user_set", blank=True
     )
 
-    objects = UserManager()
-    
     description = models.CharField(max_length=255, default='',blank=True)
     birth_date = models.DateTimeField(null=True)
-    email = models.EmailField(
-        verbose_name='email address',
-        max_length=255,
-        unique=True)
     user_portion = models.IntegerField(default=-1)
-    is_active = models.BooleanField(default=True)
     fmc_token = models.CharField(max_length=255, default='',blank=True)
     height = models.FloatField(default=-1)
     weight = models.FloatField(default=-1)
-    is_admin = models.BooleanField(default=False)
     verified = models.BooleanField(default=False)
     company = models.ForeignKey(Company, related_name='users', on_delete=models.CASCADE, null=True, blank=True)
-    
+
     follows_c = models.IntegerField(default=0)
     followers_c = models.IntegerField(default=0)
-    
-    created_at = models.DateTimeField(auto_now_add=True)
-    updated_at = models.DateTimeField(auto_now=True)
-    
+
     objects = UserManager()
 
     @property
     def age(self):
-        today = timezone.now()
-        age = today.year - self.birth_date.year - ((today.month, today.day) < (self.birth_date.month, self.birth_date.day))
-        return age
+        """Age in whole years, or None when the birth date is unknown."""
+        if not self.birth_date:
+            return None
+        today = timezone.localdate()
+        birth = self.birth_date.date() if hasattr(self.birth_date, "date") else self.birth_date
+        return today.year - birth.year - ((today.month, today.day) < (birth.month, birth.day))
     
     class ActivityLevel(models.TextChoices):
         NOTHING = "1", gettext_lazy('Nothing')
@@ -244,8 +234,6 @@ class User(AbstractBaseUser, PermissionsMixin):
         default=None,
         null=True
     )
-   
-    USERNAME_FIELD = 'email'
 
     class Meta:
         permissions = [
@@ -301,10 +289,11 @@ class Invitation(BaseModel):
             ("can_delete_invite", "Can delete a Invite"),
         ]
     
-    def send_invitation_email(self, invitation):
-        
+    def send_invitation_email(self):
+
+        invitation = self
         success = True
-        
+
         invite_link = f'{settings.BASE_URL}{reverse("user_register", args=[invitation.token])}'  # Tokenized link
 
         # Render the email template

@@ -1,4 +1,3 @@
-import pickle
 from peewee import SqliteDatabase
 from apps.etl_app.constants import transform_recipe
 from apps.etl_app.etl.transform.recipe.transformation_functions import remove_special_characters,remove_fraction_characters,\
@@ -19,8 +18,7 @@ class Weight_Units(models.TextChoices):
 from apps.etl_app.etl.transform.recipe.models import Recipe, NutritionInformation,IngredientQuantity, Tag, Ingredient, Preparation,database_proxy as transform_database_proxy
 
 # Extract Models
-from apps.etl_app.etl.extract.recipe.pingo_doce.models import Recipe as Recipe_, Tag as Tag_, NutritionInformation as NutritionInformation_, Ingredient as Ingredient_, \
-    Recipe_links as Recipe_links_,IngredientQuantity as IngredientQuantity_,database_proxy as extract_database_proxy
+from apps.etl_app.etl.extract.recipe.pingo_doce.models import database_proxy as extract_database_proxy
     
 
 
@@ -76,7 +74,6 @@ def start_recipe_extract_db(logger, task):
     logger.info("Starting Recipe Extract Database...")
    
 
-    from apps.etl_app.models import TaskType
         
     # Create a new database instance
     extract_recipes_db = SqliteDatabase(task.sql_path)    

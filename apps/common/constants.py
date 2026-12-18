@@ -1,6 +1,5 @@
 
 from os import environ
-from django.conf import settings
 
 ## Websocket
 WEBSOCKET_URL = environ.get('WEBSOCKET_URL')
@@ -21,7 +20,7 @@ FIREBASE_STORAGE_COMPANY_BUCKET = f"{FIREBASE_STORAGE_BASE_BUCKET}/company/"
 
 AUTOMATION_ACCOUNT = 'Automation'
 
-AUTOMATION_ACCOUNT_DEFAULT_USER_PASSWORD = environ.get('AUTOMATION_ACCOUNT_DEFAULT_USER_PASSWORD','password')
+AUTOMATION_ACCOUNT_DEFAULT_USER_PASSWORD = environ.get('AUTOMATION_ACCOUNT_DEFAULT_USER_PASSWORD')  # no default: the seed commands refuse to run without it
 
 """
 
@@ -31,11 +30,11 @@ AUTOMATION_ACCOUNT_DEFAULT_USER_PASSWORD = environ.get('AUTOMATION_ACCOUNT_DEFAU
 
 COMPANY_PINGO_DOCE = 'Pingo Doce'
 
-COMPANY_PINGO_DOCE_DEFAULT_USER_PASSWORD = environ.get('COMPANY_PINGO_DOCE_DEFAULT_USER_PASSWORD','password')
+COMPANY_PINGO_DOCE_DEFAULT_USER_PASSWORD = environ.get('COMPANY_PINGO_DOCE_DEFAULT_USER_PASSWORD')  # no default: the seed commands refuse to run without it
 
 COMPANY_CONTINENTE = 'Continente'
 
-COMPANY_CONTINENTE_DEFAULT_USER_PASSWORD = environ.get('COMPANY_CONTINENTE_DEFAULT_USER_PASSWORD','password')
+COMPANY_CONTINENTE_DEFAULT_USER_PASSWORD = environ.get('COMPANY_CONTINENTE_DEFAULT_USER_PASSWORD')  # no default: the seed commands refuse to run without it
 
 COMPANY_IMAGES_ROOT_PATH = "src/assets/img/company/"
 

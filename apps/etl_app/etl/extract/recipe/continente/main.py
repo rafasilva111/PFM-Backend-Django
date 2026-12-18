@@ -1,13 +1,15 @@
 # === IMPORTS ==================================================================
 # Standard library imports
+from apps.etl_app.etl.common.serialization import dumps_blob
+from apps.etl_app.etl.common.http import http_get
 import json
-import pickle
-import requests
-import unidecode
 import traceback
 import threading
 import concurrent.futures
 import time
+import os   
+from asgiref.sync import sync_to_async
+import asyncio
 
 # Third-party imports
 from bs4 import BeautifulSoup
@@ -104,15 +106,15 @@ def extract_recipe_data(logger, task, recipe_link):
     # === STEP 1: INITIALIZE RECIPE OBJECT =====================================
     recipe_db = Recipe()
 
-    # === STEP 2: LOAD RECIPE PAGE HTML ========================================
-    base_response = requests.get(recipe_link, headers=BASE_HEADERS)
+    # === STEP 2: LOAD RECIPE PAGE HTML ========================================   
+    base_response = http_get(recipe_link, headers=BASE_HEADERS)
     html = BeautifulSoup(base_response.content, 'html.parser')
 
     # Check if page loaded successfully
     if base_response.status_code != 200:
         task.increment_errors(
             logger=logger,
-            message=f"Failed to load page: {recipe_link} with status code: {base_response.status_code}",
+            message=f"[Thread {threading.current_thread().name}] Failed to load page: {recipe_link} with status code: {base_response.status_code}",
             stack_trace=None
         )
         return
@@ -146,20 +148,20 @@ def extract_recipe_data(logger, task, recipe_link):
     rating_endpoint = rating_element.get('data-endpoint_averagerating', None) if rating_element else None
     if rating_endpoint:
         rating_url = f"{BASE_URL}{rating_endpoint}"
-        rating_response = requests.get(rating_url, headers=BASE_HEADERS)
+        rating_response = http_get(rating_url, headers=BASE_HEADERS)
         if rating_response.status_code == 200:
             rating_data = json.loads(rating_response.text)
             recipe_db.rating = rating_data.get('rating_data', None)
         else:
             task.increment_errors(
                 logger=logger,
-                message=f"Failed to fetch rating data from {rating_url}, status code: {rating_response.status_code}",
+                message=f"[Thread {threading.current_thread().name}] Failed to fetch rating data from {rating_url}, status code: {rating_response.status_code}",
                 stack_trace=None
             )
     else:
         task.increment_infos(
             logger=logger,
-            message=f"No rating endpoint found for {recipe_link}"
+            message=f"[Thread {threading.current_thread().name}] No rating endpoint found for {recipe_link}"
         )
 
     # === STEP 5: IMAGE & VIDEO ================================================
@@ -171,30 +173,34 @@ def extract_recipe_data(logger, task, recipe_link):
         image_container = imgs[0]
         site_image_source = f"{BASE_URL}{image_container['src']}".replace("&format=webp", "&format=jpg")
         filename = normalize_text(recipe_db.title)
+        os.makedirs(CONTINENTE_RECIPES_IMAGES_FOLDER, exist_ok=True)                
         app_image_source = f'{CONTINENTE_RECIPES_IMAGES_FOLDER}/{filename}.png'
         recipe_db.image = app_image_source
         try:
             headers = {'User-Agent': 'Mozilla/5.0'}
             with open(app_image_source, "wb") as f:
-                response = requests.get(site_image_source, headers=headers)
+                response = http_get(site_image_source, headers=headers)
                 if response.status_code != 200:
                     task.increment_errors(
                         logger=logger,
-                        message=f"Failed to download image from {site_image_source}, server responded with status code: {response.status_code}",
+                        message=f"[Thread {threading.current_thread().name}] Failed to download image from {site_image_source}, server responded with status code: {response.status_code}",
                         stack_trace=None
                     )
                 else:
                     f.write(response.content)
+                    
+                    if os.name != "nt":
+                        os.chmod(app_image_source, 0o666)
         except Exception as e:
             task.increment_errors(
                 logger=logger,
-                message=f"Error downloading image from {site_image_source}: {e}",
+                message=f"[Thread {threading.current_thread().name}] Error downloading image from {site_image_source}: {e}",
                 stack_trace=traceback.format_exc()
             )
     else:
         task.increment_infos(
             logger=logger,
-            message=f"No image found for {recipe_link}"
+            message=f"[Thread {threading.current_thread().name}] No image found for {recipe_link}"
         )
 
     if video_container:
@@ -202,7 +208,7 @@ def extract_recipe_data(logger, task, recipe_link):
     else:
         task.increment_infos(
             logger=logger,
-            message=f"No video found for {recipe_link}"
+            message=f"[Thread {threading.current_thread().name}] No video found for {recipe_link}"
         )
 
     # === STEP 6: PREPARATION STEPS ============================================
@@ -221,11 +227,11 @@ def extract_recipe_data(logger, task, recipe_link):
                         "section": section,
                         "description": li_element.find('p').text.strip()
                     })
-        recipe_db.preparation = pickle.dumps(preparation)
+        recipe_db.preparation = dumps_blob(preparation)
     except Exception as e:
         task.increment_errors(
             logger=logger,
-            message=f"Error extracting preparation steps from {recipe_link}: {e}",
+            message=f"[Thread {threading.current_thread().name}] Error extracting preparation steps from {recipe_link}: {e}",
             stack_trace=traceback.format_exc()
         )
 
@@ -256,18 +262,18 @@ def extract_recipe_data(logger, task, recipe_link):
         except Exception as e:
             task.increment_errors(
                 logger=logger,
-                message=f"Error extracting nutritional information from {recipe_link}: {e}",
+                message=f"[Thread {threading.current_thread().name}] Error extracting nutritional information from {recipe_link}: {e}",
                 stack_trace=traceback.format_exc()
             )
     else:
         task.increment_infos(
             logger=logger,
-            message=f"No nutritional information found for {recipe_link}"
+            message=f"[Thread {threading.current_thread().name}] No nutritional information found for {recipe_link}"
         )
 
     recipe_db.save()
 
-    # === STEP 8: USEFUL TOOLS =================================================
+    # === STEP 8: USEFUL TOOLS ================================================= 
     useful_tools_container = html.find('div', class_='collapsedContentBox')
     if useful_tools_container:
         useful_tools = useful_tools_container.find('ul', class_='textFormat__list')
@@ -282,18 +288,18 @@ def extract_recipe_data(logger, task, recipe_link):
             except Exception as e:
                 task.increment_errors(
                     logger=logger,
-                    message=f"Error extracting useful tools from {recipe_link}: {e}",
+                    message=f"[Thread {threading.current_thread().name}] Error extracting useful tools from {recipe_link}: {e}",
                     stack_trace=traceback.format_exc()
                 )
         else:
             task.increment_infos(
                 logger=logger,
-                message=f"No useful tools found for {recipe_link}"
+                message=f"[Thread {threading.current_thread().name}] No useful tools found for {recipe_link}"
             )
     else:
         task.increment_infos(
             logger=logger,
-            message=f"No useful tools found for {recipe_link}"
+            message=f"[Thread {threading.current_thread().name}]No useful tools found for {recipe_link}"
         )
 
     # === STEP 9: INGREDIENTS ==================================================
@@ -313,13 +319,13 @@ def extract_recipe_data(logger, task, recipe_link):
             except Exception as e:
                 task.increment_errors(
                     logger=logger,
-                    message=f"Error extracting ingredient from {recipe_link}: {e}",
+                    message=f"[Thread {threading.current_thread().name}] Extracting ingredient from {recipe_link}: {e}",
                     stack_trace=traceback.format_exc()
                 )
     else:
         task.increment_warnings(
             logger=logger,
-            message=f"No ingredients found for {recipe_link}"
+            message=f"[Thread {threading.current_thread().name}] No ingredients found for {recipe_link}"
         )
 
     # === STEP 10: TAGS ========================================================
@@ -334,13 +340,13 @@ def extract_recipe_data(logger, task, recipe_link):
             except Exception as e:
                 task.increment_errors(
                     logger=logger,
-                    message=f"Error extracting tag from {recipe_link}: {e}",
+                    message=f"[Thread {threading.current_thread().name}] Extracting tag from {recipe_link}: {e}",
                     stack_trace=traceback.format_exc()
                 )
     else:
         task.increment_infos(
             logger=logger,
-            message=f"No tags found for {recipe_link}"
+            message=f"[Thread {threading.current_thread().name}] No tags found for {recipe_link}"
         )
 
     # === FINALIZE =============================================================
@@ -380,8 +386,7 @@ def extract_recipe(logger, task_id, ingredient_link):
         - Errors during extraction are logged, and the task's error count is incremented.
         - The WebDriver instance is cleaned up after processing to avoid resource leaks.
     """
-    from apps.etl_app.models import Task, JobTriggerHistory
-    from apps.etl_app.worker_signals import stop_thread_event
+    from apps.etl_app.models import Task
 
     # Retrieve the task instance
     task = Task.objects.get(id=task_id)
@@ -395,11 +400,18 @@ def extract_recipe(logger, task_id, ingredient_link):
     logger.info(f"[Thread {threading.current_thread().name}] Processing Recipe Link ID {ingredient_link.id} from {ingredient_link.link}.")
     
     # Extract ingredient data from the link
-    extract_recipe_data(logger, task, ingredient_link.link)
-    
+    try:
+        extract_recipe_data(logger, task, ingredient_link.link)
+    except Exception as e:
+        task.increment_errors(
+            logger=logger,
+            message=f"Error extracting recipe from link ID {ingredient_link.id}: {e}",
+            stack_trace=traceback.format_exc()
+        )
+        return False    
     return True
 
-def extract_recipes(logger,task,properties):
+def extract_recipes(logger,task, database, properties):
     """
     Extracts recipe data from the Continente website and updates the task statistics.
     This function iterates through recipe links stored in the database, extracts data
@@ -424,7 +436,7 @@ def extract_recipes(logger,task,properties):
     
     # === STEP 1: COMPUTE STOPPING OFFSET =======================================
     # Compute stopping offset if a threshold condition is defined
-    from apps.etl_app.models import ThresholdCondition, JobTriggerHistory
+    from apps.etl_app.models import ThresholdCondition
     OFFSET = None
     if (
         task.owner_job
@@ -443,7 +455,8 @@ def extract_recipes(logger,task,properties):
         Recipe.delete().where(Recipe.id > task.step).execute()
         
     # Retrieve ingredient links from the database, starting from the last processed step
-    recipe_links =  RecipeLink.select().where(RecipeLink.id > task.step)
+    recipe_links =  (RecipeLink.select().where(RecipeLink.id > task.step).limit(OFFSET) if OFFSET 
+                    else RecipeLink.select().where(RecipeLink.id > task.step))
     
     # Check if there are any recipes to process
     total_recipes = recipe_links.count()
@@ -454,72 +467,54 @@ def extract_recipes(logger,task,properties):
     # Log recipes to process
     logger.info(f"Found {total_recipes} {task.process} to {task.type}.")
     logger.info("")
-    
+ 
         
     # === STEP 3: PROCESS LINKS =====================================
-    if threads and threads > 1:
-        # Use a ThreadPoolExecutor for parallel processing
-        with concurrent.futures.ThreadPoolExecutor(max_workers=threads) as executor:
-            futures = []
+    # Use a ThreadPoolExecutor for parallel processing
+    with concurrent.futures.ThreadPoolExecutor(max_workers=threads) as executor:
+        futures = []
 
-            # Submit tasks for each ingredient link
-            for link in recipe_links:
-                # Check for stop signal before submitting new tasks
-                if check_if_task_stopped(task):
-                    logger.info("Stop signal detected — no new tasks will be submitted.")
-                    break
-                futures.append(executor.submit(extract_recipe, logger, task.id, link, OFFSET))
-
-            try:
-                # Process completed futures as they finish
-                for future in concurrent.futures.as_completed(futures):
-                    # Check for stop signal during processing
-                    if check_if_task_stopped(task):
-                        logger.info("Stop signal detected — waiting for running threads to finish...")
-                        break
-
-                    try:
-                        # Retrieve the result of the future
-                        result = future.result()
-                    except Exception as e:
-                        # Log any exceptions raised during processing
-                        logger.error(f"Future raised an exception: {e}", exc_info=True)
-                        continue
-
-                    if result:
-                        # Update task progress for successfully processed ingredients
-                        total_processed += 1
-                        task.step += 1
-                        task.items_processed += 1
-                        task.save()
-
-            finally:
-                # Ensure proper cleanup of the executor
-                executor.shutdown(wait=True, cancel_futures=True)
-
-                # Determine if the process completed successfully
-                if OFFSET and OFFSET < total_processed:
-                    completed = True
-                else:
-                    logger.info("")
-                    logger.info(f"Stopping condition reached at {total_processed} processed recipes.")
-    else:
-        # Single-threaded processing
+        # Submit tasks for each ingredient link
         for link in recipe_links:
+            # Check for stop signal before submitting new tasks
             if check_if_task_stopped(task):
-                logger.info("Stop signal detected — stopping processing.")
+                logger.info("Stop signal detected — no new tasks will be submitted.")
                 break
-            result = extract_recipe(logger, task.id, link)
-            if result:
-                total_processed += 1
-                task.step += 1
-                task.items_processed += 1
-                task.save()
-        if OFFSET and OFFSET < total_processed:
-            completed = True
-        else:
-            logger.info("")
-            logger.info(f"Stopping condition reached at {total_processed} processed recipes.")
+            futures.append(executor.submit(extract_recipe, logger, task.id, link))
+
+        try:
+            # Process completed futures as they finish
+            for future in concurrent.futures.as_completed(futures):
+                # Check for stop signal during processing
+                if check_if_task_stopped(task):
+                    logger.info("Stop signal detected — waiting for running threads to finish...")
+                    break
+
+                try:
+                    # Retrieve the result of the future
+                    result = future.result()
+                except Exception as e:
+                    # Log any exceptions raised during processing
+                    logger.error(f"Future raised an exception: {e}", exc_info=True)
+                    continue
+
+                if result:
+                    # Update task progress for successfully processed ingredients
+                    total_processed += 1
+                    task.step += 1
+                    task.items_processed += 1
+                    task.save()
+
+        finally:
+            # Ensure proper cleanup of the executor
+            executor.shutdown(wait=True, cancel_futures=True)
+
+            # Determine if the process completed successfully
+            if OFFSET and OFFSET < total_processed:
+                completed = True
+            elif OFFSET == total_processed:
+                logger.info("")
+                logger.info(f"Stopping condition reached at {total_processed} processed recipes.")
                 
     # === STEP 4: LOG FINAL STATISTICS ==========================================
     logger.info("")
@@ -530,7 +525,7 @@ def extract_recipes(logger,task,properties):
 # === Extract / Recipe Link =========================================================
 # Functions to extract recipe links
 # ==============================================================================
-def scrape_recipe_links(logger, page, start, offset=None):
+def scrape_recipe_links(logger, task, page, total_recipes, start, offset=None):
     """
     Scrape only new recipes based on data-recipe-id.
     If any card is missing a value, skip it.
@@ -542,6 +537,7 @@ def scrape_recipe_links(logger, page, start, offset=None):
         timeout=2000
     )
 
+
     cards = page.query_selector_all(
         ".resultsCardsBlock .recipeCard, .resultsCardsBlock .yammiCard"
     )
@@ -551,11 +547,12 @@ def scrape_recipe_links(logger, page, start, offset=None):
 
     # Filter cards: only process recipe-id > start
     cards = cards[start:]
-
+    errors = []
+    
     for card in cards:
 
         # === Step 4.8: CHECK STOPPING CONDITION ====================================
-        if offset and total_links_counter >= (offset- start):
+        if offset and total_links_counter >= (offset- start - total_recipes):
             logger.info("")
             logger.info(f"Stopping condition reached at {total_links_counter} links.")
             logger.info("")
@@ -566,7 +563,7 @@ def scrape_recipe_links(logger, page, start, offset=None):
 
         try:
             # Try .recipeCard selectors first, fallback to .yammiCard
-            def sel(primary, alt):
+            def sel(primary, alt, card=card):
                 return card.query_selector(primary) or card.query_selector(alt)
 
             title_el      = sel(".recipeCard__body__title", ".yammiCard__body__title")
@@ -617,12 +614,24 @@ def scrape_recipe_links(logger, page, start, offset=None):
 
             missing_fields = [key for key, value in required_fields.items() if not value]
 
+            
+            # Check if is a valid link
+            if link.count("/") <= 2:
+                asyncio.create_task(
+                    sync_to_async(task.increment_errors)(
+                        logger, f"Invalid recipe link: '{link}', recipe: {recipe}"
+                    )
+                )
+                continue
+            
+            # Check for missing fields
             if missing_fields:
                 logger.warning(
                     f"Incomplete data for recipe ID {recipe_id}, "
                     f"missing: {missing_fields}, recipe: {recipe}"
                 )
                 continue
+            
 
             # Increment counter
             total_links_counter += 1
@@ -632,13 +641,17 @@ def scrape_recipe_links(logger, page, start, offset=None):
                 **recipe
             )
 
-        except Exception as e:
-            logger.warning(f"Error extracting card data: {e}")
-            break
+        except Exception as e:        
+
+            asyncio.create_task(
+                sync_to_async(task.increment_errors)(
+                    logger, e, traceback.format_exc()
+                )
+            )
 
     logger.info(f"Scraped {total_links_counter} new recipes.")
     logger.info("")
-    return total_links_counter, stopping_condition_triggered
+    return total_links_counter, stopping_condition_triggered, errors
 
 def scrape_recipes_links(logger, task):
     """
@@ -656,6 +669,7 @@ def scrape_recipes_links(logger, task):
     # === STEP 1: LOAD HOMEPAGE AND EXTRACT CATEGORIES ==============================
     print_sub_header(logger, "Starting Recipe Link Extraction (Playwright Mode)")
     print_minor_header(logger, "Extracting Recipe Categories")
+    logger.info("")
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=not task.debug_mode)
@@ -720,9 +734,11 @@ def scrape_recipes_links(logger, task):
     print_minor_header(logger, "Extracting Recipe Links For Each Category")
 
     last_category = categories[-1]
-
+    total_recipes_extracted = 0
+    
     for category in categories:
         errors = []
+        
 
         # Step 4.1: STOP CHECK
         if check_if_task_stopped(task):
@@ -734,6 +750,7 @@ def scrape_recipes_links(logger, task):
         logger.info(f"→ Category: {category} ({current_category_counter}/{len(categories)})")
 
         # === Load category page ====================================================
+        errors = []
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=not task.debug_mode)
             context = browser.new_context(viewport={"width": 1920, "height": 1080})
@@ -788,7 +805,7 @@ def scrape_recipes_links(logger, task):
             # === Get instance count =================================================
             number_text = page.locator('p.resultsTotalNumber span').text_content()
             total_in_category = int(number_text.strip())
-            logger.info(f"Category contains {total_in_category} ingredients.")
+            logger.info(f"Category contains {total_in_category} recipes.")
 
             # === Resume logic =======================================================
             if total_ingredients_links_already_done:
@@ -810,6 +827,10 @@ def scrape_recipes_links(logger, task):
                     if offset and (cards + start) >= offset:
                         logger.debug(f"Stopping condition reached at {cards} links, stopping load more.")
                         break
+                    
+                    if cards >= total_in_category:
+                        logger.debug("All recipe's links collected.")
+                        break
                     time.sleep(2)
                     load_more = page.wait_for_selector(".cta-02--red.viewMore", timeout=2000, state="visible")
                     load_more.scroll_into_view_if_needed()
@@ -822,10 +843,16 @@ def scrape_recipes_links(logger, task):
 
             # === Scrape =============================================================
             task.links = RecipeLink.select().count()
-            total_links_counter, stopping_condition_triggered = scrape_recipe_links(
-                logger, page, start, offset
-            )
+            try:
+                total_links_counter, stopping_condition_triggered, _errors = scrape_recipe_links(
+                    logger, task, page, total_recipes_extracted, start, offset
+                )
+                total_recipes_extracted += total_links_counter
+                errors.extend(_errors)
+            except PlaywrightTimeoutError as e:
+                errors.append((f"Timeout error during link scraping in category {category}: {e}", traceback.format_exc()))
 
+            
             # Check if all categories completed
             if category == last_category:
                 logger.info("")
@@ -839,11 +866,12 @@ def scrape_recipes_links(logger, task):
 
             # Close browser
             browser.close()
+    # === STEP 4: LOG ERRORS ======================================================
+    for error, stack in errors:
+        task.increment_errors(message =  error, stack_trace = stack)
 
-        # Log errors
-        for error in errors:
-            e, tb = error
-            task.increment_errors(logger, f"Error during category extraction: {e}", tb.format_exc())
+
+            
 
     # === STEP 5: FINALIZE JOB ================================================
     print_minor_header(logger, "Extracting Recipe Links Completed")
@@ -912,7 +940,7 @@ def __extract_continente_recipes(logger, task, resume=False):
     task, l_completed = scrape_recipes_links(logger, task)
 
     # === STEP 2: RECIPE EXTRACTION =============================================
-    task, completed = extract_recipes(logger, task, task.properties)
+    task, completed = extract_recipes(logger, task, database, task.properties)
 
     # === STEP 3: SUMMARY & LOGGING =============================================
     logger.info("Extraction Summary:")
@@ -934,6 +962,8 @@ def __extract_continente_recipes(logger, task, resume=False):
     logger.info("")
     
     # Ensure WAL changes are fully written to the main database file
+    database.commit()
     database.execute_sql('PRAGMA wal_checkpoint(FULL);')
+    database.close()
     
     return task

@@ -1,11 +1,7 @@
-import json
-import uuid
-from datetime import time, datetime
 
-import requests
 
 from apps.etl_app.constants import extract_recipe_pingo_doce
-from apps.etl_app.etl.extract.recipe.pingo_doce.models import BaseModel,Recipe, Tag, NutritionInformation, Ingredient, \
+from apps.etl_app.etl.extract.recipe.pingo_doce.models import Recipe, Tag, NutritionInformation, Ingredient, \
     Recipe_links,database_proxy,IngredientQuantity
 from peewee import SqliteDatabase
 

@@ -8,4 +8,4 @@ class UserAppConfig(AppConfig):
     def ready(self):
         # this is loading the signals   
         pass
-        import apps.user_app.signals
+        import apps.user_app.signals  # noqa: F401  (connects the signal handlers)

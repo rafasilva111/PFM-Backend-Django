@@ -1,6 +1,9 @@
 from django.urls import path, re_path
 
+from django.conf import settings
 from rest_framework import permissions
+from rest_framework.authentication import SessionAuthentication
+from rest_framework_simplejwt.authentication import JWTAuthentication
 
 from drf_yasg.views import get_schema_view
 from drf_yasg import openapi
@@ -15,26 +18,23 @@ from apps.recipe_app.api_views import RecipeListView,RecipeView,RecipeReportView
     RecipeRatingView,RecipeRatingListView
 from apps.calendar_app.api_views import CalendarListView, CalendarView, CalendarIngredientsListView, CalendarEntryListCheckView
 from apps.notification_app.api_views import NotificationView,NotificationListView
-from apps.user_app.api_views import LoginView,AuthView,UserView,UserListView,CustomTokenRefreshView #UsersToFollowView,FollowView,FollowRequestView,FollowersListView,FollowsListView,FollowRequestListView,\
-    #GoalsView,IdealWeightView,
+from apps.user_app.api_views import LoginView,AuthView,UserView,UserListView,CustomTokenRefreshView,UsersToFollowView,FollowView,\
+    FollowRequestView,FollowersListView,FollowsListView,FollowRequestListView,GoalsView,IdealWeightView
 from apps.shopping_app.api_views import ShoppingListView,ShoppingListsView
 from apps.group_app.api_views import GroupListView,GroupView,GroupInviteView,GroupInvitesView
 
-from rest_framework_simplejwt.views import (
-    TokenRefreshView,
-)
 
+# The schema and UIs are public only when PUBLIC_API_DOCS is on (default: dev only);
+# otherwise they need a staff session (log into the dashboard first).
 schema_view = get_schema_view(
-openapi.Info(
-    title='GoodBites API Documentation',
-    default_version='v1',
-    description='Test description',
-    #terms_of_service='https://www.google.com/policies/terms/',
-    #contact=openapi.Contact(email='contact@myapi.local'),
-    #license=openapi.License(name='BSD License'),
-),
-public=True,
-permission_classes=(permissions.AllowAny,),
+    openapi.Info(
+        title='GoodBites API Documentation',
+        default_version='v1',
+        description='REST API used by the GoodBites Android app.',
+    ),
+    public=settings.PUBLIC_API_DOCS,
+    permission_classes=(permissions.AllowAny,) if settings.PUBLIC_API_DOCS else (permissions.IsAdminUser,),
+    authentication_classes=(SessionAuthentication, JWTAuthentication),
 )
 
 urlpatterns = [
@@ -69,20 +69,20 @@ urlpatterns = [
     #   Follows
     ##
     
-    #path('follow', FollowView.as_view(), name="follow"), # post follow (can create follow request)
-    #path('follow/requests/list', FollowRequestListView.as_view(), name="follow_requests_list"), # get follow requests
-    #path('follow/requests', FollowRequestView.as_view(), name="follow_requests"), # post follow request (accepts follow request)
-    #path('follow/find', UsersToFollowView.as_view(), name="users_to_follow_list"), # get users to be followed
-    #path('follow/list/follows', FollowsListView.as_view(), name="user_follows_list"), # get user's follows
-    #path('follow/list/followers', FollowersListView.as_view(), name="user_followers_list"), # get user's followers
+    path('follow', FollowView.as_view(), name="follow"), # post follow (can create follow request)
+    path('follow/requests/list', FollowRequestListView.as_view(), name="follow_requests_list"), # get follow requests
+    path('follow/requests', FollowRequestView.as_view(), name="follow_requests"), # post follow request (accepts follow request)
+    path('follow/find', UsersToFollowView.as_view(), name="users_to_follow_list"), # get users to be followed
+    path('follow/list/follows', FollowsListView.as_view(), name="user_follows_list"), # get user's follows
+    path('follow/list/followers', FollowersListView.as_view(), name="user_followers_list"), # get user's followers
     
     ###
     #   Goals
     ##
 
     
-    #path('goals', GoalsView.as_view(), name="goals"), # get, post, delete goal
-    #path('goals/weight', IdealWeightView.as_view(), name="ideal_weight"), # get User's ideal weight
+    path('goals', GoalsView.as_view(), name="goals"), # get, post, delete goal
+    path('goals/weight', IdealWeightView.as_view(), name="ideal_weight"), # get User's ideal weight
     
     ###
     #   Notifications
@@ -117,7 +117,7 @@ urlpatterns = [
     #   Backgrounds
     ##
     
-    path('recipe/background', RecipeBackgroundView.as_view(), name="api_recipes_liked_list"), # get Recipes Background
+    path('recipe/background', RecipeBackgroundView.as_view(), name="api_recipe_background"), # get Recipes Background
     path('recipe/like', RecipesLikedView.as_view(), name="api_recipes_liked"), # get Recipes Liked; post, delete Recipe Like
     path('recipe/save', RecipesSavedView.as_view(), name="api_recipes_saved"), # get Recipes Saved; post, delete Recipe Save
     path('recipe/create', RecipesCreatedView.as_view(), name="api_recipes_created"), # get Recipes Created

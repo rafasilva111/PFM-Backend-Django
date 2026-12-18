@@ -1,4 +1,4 @@
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from apps.common.models import ProcessType
 from apps.user_app.models import Company, User
 from apps.common.constants import (
@@ -33,6 +33,12 @@ class Command(BaseCommand):
     help = "Create default companies and their users if they do not exist"
 
     def handle(self, *args, **kwargs):
+        missing = [c["name"] for c in COMPANIES_CONFIG if not c["default_password"]]
+        if missing:
+            raise CommandError(
+                "Set COMPANY_PINGO_DOCE_DEFAULT_USER_PASSWORD and COMPANY_CONTINENTE_DEFAULT_USER_PASSWORD "
+                f"before seeding (missing for: {', '.join(missing)})."
+            )
         for company_config in COMPANIES_CONFIG:
             self.create_company_and_user(company_config)
 
@@ -63,7 +69,6 @@ class Command(BaseCommand):
             type=User.UserType.COMPANY,
             defaults={
                 "name": config["name"],
-                "password": config["default_password"],
                 "verified": True,
                 "profile_type": User.ProfileType.PUBLIC,
                 "birth_date": timezone.now(),
@@ -71,6 +76,10 @@ class Command(BaseCommand):
                 "image": company_image_path
             }
         )
+
+        if created_user:
+            user.set_password(config["default_password"])
+            user.save(update_fields=["password"])
 
         # Upload image to Firebase
         if Path(user_image_path).exists():

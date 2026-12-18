@@ -8,7 +8,25 @@ from apps.recipe_app.models import Ingredient
 #   Contants
 #
 
-from apps.common.constants import MAX_USER_NORMAL_SHOPPING_LISTS,MAX_USER_PREMIUM_SHOPPING_LISTS,MAX_USER_NORMAL_SHOPPING_LISTS_GROUPS,MAX_USER_PREMIUM_SHOPPING_LISTS_GROUPS
+from apps.common.quotas import enforce_quota, SHOPPING_LISTS, GROUP_SHOPPING_LISTS
+
+
+def _check_owner_context(user, group):
+    """Exactly one of user / group must own a shopping list."""
+    if not (user or group):
+        raise serializers.ValidationError("User or Group in context is required.")
+
+
+def _enforce_active_list_quota(user, group, exclude_id=None):
+    if group is not None:
+        lists = group.shopping_lists.filter(archived=False)
+        kind = GROUP_SHOPPING_LISTS
+    else:
+        lists = user.shopping_lists.filter(archived=False, group__isnull=True)
+        kind = SHOPPING_LISTS
+    if exclude_id is not None:
+        lists = lists.exclude(id=exclude_id)
+    enforce_quota(user, kind, lists.count(), field="archived")
 
 
 class ShoppingIngredientSerializer(serializers.ModelSerializer):
@@ -36,10 +54,9 @@ class ShoppingListSerializer(serializers.ModelSerializer):
         user = self.context.get('user')
         group =  self.context.get('group')
         
-        # Validate context instances       
-        if (not user and not group) and ( user and group):
-            raise serializers.ValidationError("User or Group in context is required.")
-        
+        _check_owner_context(user, group)
+        _enforce_active_list_quota(user, group)
+
         # Extract shopping ingredients data
         shopping_ingredients_data = validated_data.pop('shopping_ingredients')
 
@@ -89,28 +106,14 @@ class ShoppingListPatchSerializer(serializers.ModelSerializer):
         user = self.context.get('user')
         group =  self.context.get('group')
 
-        # Validate context instances       
-        if (not user and not group) and ( user and group):
-            raise serializers.ValidationError("User or Group in context is required.")
-        
+        _check_owner_context(user, group)
+
         # Call the parent class's validate method
         data = super().validate(data)
-        
-        # Custom validation logic
-        if "archived" in data and not data["archived"]:
-            if user:
-                max_lists = MAX_USER_PREMIUM_SHOPPING_LISTS if user.user_type == user.UserType.PREMIUM else MAX_USER_NORMAL_SHOPPING_LISTS
-                
-                if user.shopping_lists.count() >= max_lists:
-                    raise serializers.ValidationError({
-                        "archived": f"Exceeded the maximum allowed shopping lists ({max_lists})."
-                    })
-            else:
-                max_lists = MAX_USER_PREMIUM_SHOPPING_LISTS_GROUPS if user.user_type == user.UserType.PREMIUM else MAX_USER_NORMAL_SHOPPING_LISTS_GROUPS
-                if group.shopping_lists.count() >= max_lists:
-                    raise serializers.ValidationError({
-                        "archived": f"Exceeded the maximum allowed shopping lists ({max_lists})."
-                    })
+
+        # Un-archiving a list counts against the active-list quota.
+        if "archived" in data and not data["archived"] and self.instance is not None and self.instance.archived:
+            _enforce_active_list_quota(user, group, exclude_id=self.instance.id)
 
         return data
         

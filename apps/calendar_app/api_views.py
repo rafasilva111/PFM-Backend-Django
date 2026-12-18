@@ -6,8 +6,7 @@
 ##
 #   Default
 #
-from datetime import datetime, timedelta
-from django.utils import timezone
+from datetime import timedelta
 from math import ceil
 
 ##
@@ -23,12 +22,12 @@ from rest_framework.response import Response
 #
 from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
-from django.core.paginator import Paginator
+from apps.api.pagination import paginated_response
+from apps.api.exceptions import error_response
 
 ##
 #   Extras
 #
-import math
 from collections import defaultdict
 
 ##
@@ -40,8 +39,6 @@ from collections import defaultdict
 #   Models
 #
 from apps.calendar_app.models import CalendarEntry
-from apps.recipe_app.models import Recipe, IngredientQuantity
-from apps.user_app.models import User
 from apps.ingredient_app.models import Ingredient as ShoppingIngredient
 
 ##
@@ -49,8 +46,8 @@ from apps.ingredient_app.models import Ingredient as ShoppingIngredient
 #
 
 from apps.calendar_app.serializers import CalendarEntrySerializer,CalendarEntryPatchSerializer,CalendarEntryListUpdateSerializer
-from apps.api.serializers import SuccessResponseSerializer,ErrorResponseSerializer,ListResponseSerializer
-from apps.shopping_app.serializers import ShoppingListSerializer,ShoppingIngredientSerializer
+from apps.api.serializers import ErrorResponseSerializer,ListResponseSerializer
+from apps.shopping_app.serializers import ShoppingIngredientSerializer
 
 
 ##
@@ -64,7 +61,7 @@ from apps.api.functions import add_days,parse_date
 #   Contants
 #
 
-from apps.api.constants import ERROR_TYPES,RESPONSE_CODES
+from apps.api.constants import ERROR_TYPES
 
 ###
 #
@@ -161,16 +158,16 @@ class CalendarListView(generics.ListAPIView):
         user = request.user
 
         # Get args
-        page = request.GET.get('page', 1)
-        page_size = request.GET.get('page_size', 5)
-        date = parse_date(request.GET.get('date')) if 'date' in request.query_params else None
-        from_date = parse_date(request.GET.get('from_date')) if 'from_date' in request.GET else None
-        to_date = parse_date(request.GET.get('to_date')) if 'to_date' in request.GET else None
-        recipe_id = request.GET.get('recipe_id', None)
+        try:
+            date = parse_date(request.GET.get('date')) if request.GET.get('date') else None
+            from_date = parse_date(request.GET.get('from_date')) if request.GET.get('from_date') else None
+            to_date = parse_date(request.GET.get('to_date')) if request.GET.get('to_date') else None
+        except ValueError:
+            return error_response(ERROR_TYPES.ARGS.value, "Dates must be in ISO 8601 format.")
 
         # Validate args
         if from_date and to_date and from_date > to_date:
-            return Response(ErrorResponseSerializer.from_dict({"invalid":"from_date cannot be greater than to_date"}).data, status=status.HTTP_400_BAD_REQUEST)
+            return error_response(ERROR_TYPES.ARGS.value, "from_date cannot be greater than to_date")
 
         # Query building
         base_query = CalendarEntry.objects.filter(user=user)
@@ -201,19 +198,11 @@ class CalendarListView(generics.ListAPIView):
 
             return Response(data=response_holder, status=status.HTTP_200_OK)
 
-        # Paginate the results
-        paginator = Paginator(base_query, page_size)
+        base_query = base_query.select_related('recipe', 'recipe__created_by', 'recipe__nutrition_information').prefetch_related(
+            'recipe__tags', 'recipe__preparation', 'recipe__ingredients__ingredient'
+        ).order_by('realization_date', 'id')
+        return paginated_response(request, base_query, CalendarEntrySerializer)
 
-        # Get the requested page
-        try:
-            records_page = paginator.page(page)
-        except Exception:
-            return Response(ErrorResponseSerializer.from_dict({"exception":"Page does not exist."}).data, status=status.HTTP_400_BAD_REQUEST)
-
-        return Response(
-            ListResponseSerializer.build_(request,page, paginator, serializer=CalendarEntrySerializer(records_page, many=True), endpoint_name="api_calendar_list").data,
-            status=status.HTTP_200_OK
-        )
 
 class CalendarView(APIView):
     
@@ -263,8 +252,8 @@ class CalendarView(APIView):
         
         # Validate args
           
-        if not entry_id:
-            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.ARGS,message= "Calendar Entry ID not provided.").data, status=status.HTTP_400_BAD_REQUEST)
+        if not entry_id or not entry_id.isdigit():
+            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.ARGS.value,message= "Calendar Entry ID not provided or invalid.").data, status=status.HTTP_400_BAD_REQUEST)
 
         # Query building
         
@@ -272,7 +261,7 @@ class CalendarView(APIView):
             calendar_entry = CalendarEntry.objects.get(id=entry_id, user=request.user)
             
         except CalendarEntry.DoesNotExist:
-           return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.MISSING_MODEL,message="Calendar Entry couldn't be found by this id.").data,status=status.HTTP_400_BAD_REQUEST)
+           return error_response(ERROR_TYPES.MISSING_MODEL.value, "Calendar Entry couldn't be found by this id.", status.HTTP_404_NOT_FOUND)
 
         return Response(CalendarEntrySerializer(calendar_entry).data, status=status.HTTP_200_OK)
     
@@ -310,7 +299,7 @@ class CalendarView(APIView):
         """
         
         # Serialize       
-        serializer = CalendarEntryPatchSerializer(data=request.data)
+        serializer = CalendarEntryPatchSerializer(data=request.data, context={'user': request.user})
         
         # Validate Serializer
         if not serializer.is_valid():
@@ -358,8 +347,8 @@ class CalendarView(APIView):
         entry_id = request.query_params.get('id')
         
         # Validate args
-        if not entry_id:
-            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.ARGS,message= "Calendar Entry ID not provided.").data, status=status.HTTP_400_BAD_REQUEST)
+        if not entry_id or not entry_id.isdigit():
+            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.ARGS.value,message= "Calendar Entry ID not provided or invalid.").data, status=status.HTTP_400_BAD_REQUEST)
 
         
         # Serialize    
@@ -374,18 +363,12 @@ class CalendarView(APIView):
         try:
             calendar_entry = CalendarEntry.objects.get(id=entry_id, user=request.user)
         except CalendarEntry.DoesNotExist:
-            return Response({"error": "Calendar entry does not exist."}, status=status.HTTP_400_BAD_REQUEST)
+            return error_response(ERROR_TYPES.MISSING_MODEL.value, "Calendar entry does not exist.", status.HTTP_404_NOT_FOUND)
 
         # Update instance
-        try:
-
-            for key, value in serializer.validated_data.items():
-                setattr(calendar_entry, key, value)
-
-            calendar_entry.save()
-            
-        except Exception as e:
-            return Response(ErrorResponseSerializer.from_dict({"exception":f"Error updating user: {e}"}).data, status=status.HTTP_400_BAD_REQUEST)
+        for key, value in serializer.validated_data.items():
+            setattr(calendar_entry, key, value)
+        calendar_entry.save()
         
 
         return Response(CalendarEntrySerializer(calendar_entry).data, status=status.HTTP_200_OK)
@@ -424,17 +407,17 @@ class CalendarView(APIView):
         entry_id = request.query_params.get('id')
         
         # Validate args
-        if not entry_id:
-            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.ARGS,message= "Calendar Entry ID not provided.").data, status=status.HTTP_400_BAD_REQUEST)
+        if not entry_id or not entry_id.isdigit():
+            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.ARGS.value,message= "Calendar Entry ID not provided or invalid.").data, status=status.HTTP_400_BAD_REQUEST)
 
         # Get Instance  
         try:
             calendar_entry = CalendarEntry.objects.get(id=entry_id, user=request.user)
             calendar_entry.delete()
         except CalendarEntry.DoesNotExist:
-            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.MISSING_MODEL,message= ERROR_TYPES.MISSING_MODEL.data).data, status=status.HTTP_404_NOT_FOUND)
+            return error_response(ERROR_TYPES.MISSING_MODEL.value, "Calendar Entry couldn't be found by this id.", status.HTTP_404_NOT_FOUND)
 
-        return Response(status=status.HTTP_200_OK)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class CalendarEntryListCheckView(APIView):
@@ -521,22 +504,24 @@ class CalendarIngredientsListView(APIView):
         user = request.user
         
         # Get query parameters
-        from_date = parse_date(request.query_params.get('from_date'))
-        to_date = parse_date(request.query_params.get('to_date'))
+        try:
+            from_date = parse_date(request.query_params.get('from_date')) if request.query_params.get('from_date') else None
+            to_date = parse_date(request.query_params.get('to_date')) if request.query_params.get('to_date') else None
+        except ValueError:
+            return error_response(ERROR_TYPES.ARGS.value, "Dates must be in ISO 8601 format.")
 
         # Validate args
         if not from_date or not to_date:
-            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.ARGS,message= "Missing arguments.").data, status=status.HTTP_400_BAD_REQUEST)
+            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.ARGS.value,message= "Missing arguments.").data, status=status.HTTP_400_BAD_REQUEST)
         if from_date > to_date:
-            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.ARGS,message= "From date cannot be after to date.").data, status=status.HTTP_400_BAD_REQUEST)
+            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.ARGS.value,message= "From date cannot be after to date.").data, status=status.HTTP_400_BAD_REQUEST)
 
         # Validate user portion
         if user.user_portion == -1:
-            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.MISSING,message= "User cannot have default portion to access this.").data, status=status.HTTP_400_BAD_REQUEST)
+            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.MISSING.value,message= "User cannot have default portion to access this.").data, status=status.HTTP_400_BAD_REQUEST)
 
         # Get ingredients
         response_holder = {}
-        from django.db.models import Q
 
         
         calendar_entries = (

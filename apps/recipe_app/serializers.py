@@ -1,5 +1,4 @@
 from rest_framework import serializers
-from django.db import transaction
 from .models import Recipe, RecipeRating, Tag, Ingredient, IngredientQuantity, Comment, RecipeReport,NutritionInformation,Preparation
 from apps.user_app.serializers import UserSimpleSerializer
 from apps.user_app.models import User
@@ -100,34 +99,33 @@ class RecipeSerializer(serializers.ModelSerializer):
         return recipe_instance
 
 
-    def get_liked(self, obj):
+    def _user(self):
         user = self.context.get('user')
-        
-        if user:
-            return obj.users_liked.filter(id=user.id).exists()
-        
-        return None
+        return user if user is not None and getattr(user, 'is_authenticated', False) else None
 
-    
+    def get_liked(self, obj):
+        if hasattr(obj, 'is_liked'):
+            return obj.is_liked
+        user = self._user()
+        return obj.users_liked.filter(id=user.id).exists() if user else None
+
     def get_saved(self, obj):
-        user = self.context.get('user')
-        
-        if user:
-            return obj.users_saved.filter(id=user.id).exists()
-        
-        return None
-    
+        if hasattr(obj, 'is_saved'):
+            return obj.is_saved
+        user = self._user()
+        return obj.users_saved.filter(id=user.id).exists() if user else None
+
     def get_rated(self, obj):
-        user = self.context.get('user')
-        
+        if hasattr(obj, 'user_rating'):
+            return obj.user_rating
+        user = self._user()
         if user:
-            recipe_rating =  obj.ratings.filter(user=user.id).first()
+            recipe_rating = obj.ratings.filter(user=user.id).first()
             if recipe_rating:
                 return recipe_rating.rating
-            
         return None
 
-    
+
 class SimpleRecipeSerializer(RecipeSerializer):
     
     class Meta:
@@ -172,12 +170,25 @@ class RecipePatchSerializer(RecipeSerializer):
 ##
 
 class RecipeBackgroundSerializer(serializers.ModelSerializer):
-    created_recipes = RecipeSerializer(many=True, read_only=True)
-    saved_recipes = RecipeSerializer(many=True, read_only=True)
+    created_recipes = serializers.SerializerMethodField()
+    saved_recipes = serializers.SerializerMethodField()
 
     class Meta:
         model = User
         fields = ['created_recipes', 'saved_recipes']
+
+    def _serialize(self, queryset):
+        user = self.context.get('user')
+        queryset = queryset.with_stats(user).prefetch_related(
+            'preparation', 'ingredients__ingredient'
+        ).select_related('nutrition_information')
+        return RecipeSerializer(queryset, many=True, context=self.context).data
+
+    def get_created_recipes(self, obj):
+        return self._serialize(obj.created_recipes.all())
+
+    def get_saved_recipes(self, obj):
+        return self._serialize(obj.saved_recipes.all())
         
 
 ###
@@ -185,8 +196,8 @@ class RecipeBackgroundSerializer(serializers.ModelSerializer):
 ##
         
 class CommentSerializer(serializers.ModelSerializer):
-    user = UserSimpleSerializer(required = False)
-    recipe = SimpleRecipeSerializer(required = False)
+    user = UserSimpleSerializer(read_only=True)
+    recipe = SimpleRecipeSerializer(read_only=True)
     likes = serializers.SerializerMethodField()
     
     class Meta:
@@ -206,6 +217,8 @@ class CommentSerializer(serializers.ModelSerializer):
         return recipe_report_instance
     
     def get_likes(self, obj):
+        if hasattr(obj, 'likes_c'):
+            return obj.likes_c
         return obj.likes.count()
 
 
@@ -226,16 +239,17 @@ class CommentPatchSerializer(CommentSerializer):
 
 class RecipeReportSerializer(serializers.ModelSerializer):
     
-    user = UserSimpleSerializer(required = False)
-    recipe = SimpleRecipeSerializer(required = False)
-    
+    user = UserSimpleSerializer(read_only=True)
+    recipe = SimpleRecipeSerializer(read_only=True)
+
     class Meta:
         model = RecipeReport
         fields = '__all__'
-        read_only_fields = ['id','user','recipe','created_at','updated_at']
-        
+        # Reviewing is done by staff in the dashboard, never by the reporter.
+        read_only_fields = ['id','user','recipe','reviewed_by','status','created_at','updated_at']
+
     def create(self, validated_data):
-        
+
         # Create the Recipe instance
         recipe_report_instance = RecipeReport.objects.create(
             user = self.context['user'],
@@ -250,12 +264,11 @@ class RecipeReportPatchSerializer(RecipeReportSerializer):
     class Meta:
         model = RecipeReport
         fields = '__all__'
-        read_only_fields = ['id','user','recipe','created_at','updated_at']
-        
+        read_only_fields = ['id','user','recipe','reviewed_by','status','created_at','updated_at']
+
         extra_kwargs = {
             'title': {'required': False},
             'message': {'required': False},
-            'status': {'required': False}
         }
         
 ##
@@ -275,11 +288,12 @@ class RecipeRatingSerializer(serializers.ModelSerializer):
     def create(self, validated_data):
         
         # Create the Recipe instance
-        recipe_rating_instance, created = RecipeRating.objects.get_or_create(
-            user = self.context['user'],
-            recipe = self.context['recipe'],
-            **validated_data
-            )
+        # One rating per user and recipe: rating again replaces the old value.
+        recipe_rating_instance, _ = RecipeRating.objects.update_or_create(
+            user=self.context['user'],
+            recipe=self.context['recipe'],
+            defaults=validated_data,
+        )
 
         return recipe_rating_instance
 

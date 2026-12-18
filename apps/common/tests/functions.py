@@ -9,7 +9,7 @@
 
 from django.test import TestCase
 from django.contrib.auth.models import Group, Permission
-from datetime import datetime
+from django.utils import timezone
 
 ##
 #   Extras
@@ -207,7 +207,7 @@ def create_test_task(type: Job.TaskType, process: ProcessType, company: Company,
         extract_job = Job.objects.create(
             type=type,
             process=process,
-            name=f'Test Extract Job {datetime.now().timestamp()}',
+            name=f'Test Extract Job {timezone.now().timestamp()}',
             company=company,
             created_by=user,
             parent_job=parent_job,

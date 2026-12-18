@@ -8,13 +8,11 @@
 #
 
 from django.urls import reverse
-from urllib.parse import urlencode
 
 ##
 #   Extras
 #
 
-import inspect
 
 
 ###
@@ -27,7 +25,6 @@ import inspect
 #
 
 from apps.recipe_app.models import RecipeAuditLog, Recipe, RecipeAuditLogStatusHistory
-from apps.etl_app.models import Task
 
 ##
 #   Serializers
@@ -44,8 +41,7 @@ from apps.etl_app.models import Task
 #
 
 from apps.common.tests.functions import print_prologue, create_test_recipe, create_test_recipe_report, create_test_audit_log, perm_string
-from apps.common.tests.models import _BaseViewTestCase, _BaseViewFunctionTestCase
-from django.contrib.auth.models import Group, Permission
+from django.contrib.auth.models import Permission
 
 ##
 #   Contants
@@ -87,7 +83,7 @@ class RecipeTableViewTest(_RecipeViewTestCase):
         test_cases = [
             (self.placeholder_user, 403, False),
             (self.company_user, 403, False),
-            (self.normal_user, 200, True),
+            (self.normal_user, 403, True),  # has the permission, but normal accounts cannot use the dashboard
             (self.company_staff_user, 200, True),
             (self.company_admin_user, 200, True),
             (self.app_staff_user, 200, True),
@@ -320,7 +316,7 @@ class RecipeDeleteViewFunctionTest(_RecipeViewFunctionTestCase):
         self.client.force_login(self.app_admin_user)
         
         # Perform the delete action
-        response = self.client.get(self.url)
+        response = self.client.post(self.url)
         
         # Check for a redirect after deletion
         self.assertEqual(response.status_code, 302)
@@ -639,7 +635,7 @@ class AuditLogDeleteFunctionTest(_AuditLogViewFunctionTestCase):
         self.client.force_login(self.app_admin_user)
         
         # Perform the delete action
-        response = self.client.get(self.url)
+        response = self.client.post(self.url)
         
         # Check for a redirect after deletion
         self.assertEqual(response.status_code, 302)
@@ -687,7 +683,7 @@ class AuditLogAcceptFunctionTest(_AuditLogViewFunctionTestCase):
         self.client.force_login(self.app_admin_user)
         
         # Perform the accept action
-        response = self.client.get(self.url)
+        response = self.client.post(self.url)
         
         # Check for a redirect after accepting
         self.assertEqual(response.status_code, 302)
@@ -734,7 +730,7 @@ class AuditLogAcceptFunctionTest(_AuditLogViewFunctionTestCase):
         self.client.force_login(self.app_admin_user)
         
         # Accept the first audit log
-        response = self.client.get(reverse('audit_log_accept', kwargs={'id': self.audit_log.id}))
+        response = self.client.post(reverse('audit_log_accept', kwargs={'id': self.audit_log.id}))
         self.assertEqual(response.status_code, 302)
         
         # Refresh both audit logs from the database
@@ -750,7 +746,7 @@ class AuditLogAcceptFunctionTest(_AuditLogViewFunctionTestCase):
         self.assertFalse(self.recipe.verified)
         
         # Accept the second audit log
-        response = self.client.get(reverse('audit_log_accept', kwargs={'id': second_audit_log.id}))
+        response = self.client.post(reverse('audit_log_accept', kwargs={'id': second_audit_log.id}))
         self.assertEqual(response.status_code, 302)
         
         # Refresh both audit logs and the recipe from the database
@@ -811,7 +807,7 @@ class AuditLogUnacceptFunctionTest(_AuditLogViewFunctionTestCase):
         self.client.force_login(self.app_admin_user)
         
         # Perform the accept action
-        response = self.client.get(self.url)
+        response = self.client.post(self.url)
         
         # Check for a redirect after unaccepting
         self.assertEqual(response.status_code, 302)
@@ -874,7 +870,7 @@ class AuditLogReviewFunctionTest(_AuditLogViewFunctionTestCase):
         self.client.force_login(self.app_admin_user)
         
         # Perform the review action
-        response = self.client.get(self.url)
+        response = self.client.post(self.url)
         
         # Check for a redirect after reviewing
         self.assertEqual(response.status_code, 302)
@@ -934,7 +930,7 @@ class AuditLogUnreviewFunctionTest(_AuditLogViewFunctionTestCase):
         self.client.force_login(self.app_staff_user)
         
         # Perform the unreview action
-        response = self.client.get(self.url)
+        response = self.client.post(self.url)
         
         # Check for a redirect after unreviewing
         self.assertEqual(response.status_code, 302)
@@ -985,7 +981,7 @@ class RecipeReportTableViewTest(_RecipeReportViewTestCase):
         test_cases = [
             (self.placeholder_user, 403, False),
             (self.company_user, 403, False),
-            (self.normal_user, 200, True),
+            (self.normal_user, 403, True),  # has the permission, but normal accounts cannot use the dashboard
             (self.company_staff_user, 200, True),
             (self.company_admin_user, 200, True),
             (self.app_staff_user, 200, True),
@@ -1227,7 +1223,7 @@ class RecipeReportReviewViewFunctionTest(_RecipeReportViewFunctionTestCase):
         self.client.force_login(self.app_admin_user)
                 
         # Perform the review action
-        response = self.client.get(self.url)
+        response = self.client.post(self.url)
         
         # Check for a redirect after reviewing
         self.assertEqual(response.status_code, 302)
@@ -1283,7 +1279,7 @@ class RecipeReportUnreviewViewFunctionTest(_RecipeReportViewFunctionTestCase):
         self.client.force_login(self.app_admin_user)
         
         # Perform the unreview action
-        response = self.client.get(self.url)
+        response = self.client.post(self.url)
         
         # Check for a redirect after unreviewing
         self.assertEqual(response.status_code, 302)

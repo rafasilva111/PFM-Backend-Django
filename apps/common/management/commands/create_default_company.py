@@ -11,7 +11,7 @@ class Command(BaseCommand):
         # Goodbites Account
         
         default_company_account, created = Company.objects.get_or_create(
-            name=f'Goodbites',
+            name='Goodbites',
             defaults={
                 'imgs_bucket': f"{FIREBASE_STORAGE_COMPANY_BUCKET}/Goodbites",
             }

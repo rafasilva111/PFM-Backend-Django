@@ -8,14 +8,11 @@
 #   Default
 #
 
-from django.urls import reverse
-from urllib.parse import urlencode
 
 ##
 #   Extras
 #
 
-import inspect
 
 
 ###
@@ -27,7 +24,6 @@ import inspect
 #   Models
 #
 
-from apps.recipe_app.models import RecipeAuditLog, Recipe, RecipeAuditLogStatusHistory
 from apps.etl_app.models import Task
 from apps.user_app.models import User
 
@@ -45,7 +41,7 @@ from apps.user_app.models import User
 #   Functions
 #
 
-from apps.common.tests.functions import print_prologue, create_test_recipe, create_test_recipe_report, create_test_audit_log
+from apps.common.tests.functions import create_test_recipe, create_test_recipe_report, create_test_audit_log
 from apps.common.tests.models import _BaseViewTestCase, _BaseViewFunctionTestCase
 
 

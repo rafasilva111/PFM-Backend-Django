@@ -47,35 +47,35 @@
                     <!-- Top Options -->
 
                     <!-- Force Start Job -->
-                    {% if can_force_start_job and instance.get_current_task.status != 'RUNNING' and instance.get_current_task.status != 'WAITING' %}
-                    <a href="{% url 'job_force_start' instance.id %}" class="btn btn-success py-1">
+                    {% if perms.etl_app.can_force_start_job and instance.get_current_task.status != 'RUNNING' and instance.get_current_task.status != 'WAITING' %}
+                    <a data-method="post" href="{% url 'job_force_start' instance.id %}" class="btn btn-success py-1">
                         Force Start
                     </a>
                     {% endif %}
 
                     <!-- Enable/Disable Job -->
-                    {% if can_enable_job and not instance.enabled %}
-                    <a href="{% url 'job_enable' instance.id %}" class="btn btn-success py-1">
+                    {% if perms.etl_app.can_enable_job and not instance.enabled %}
+                    <a data-method="post" href="{% url 'job_enable' instance.id %}" class="btn btn-success py-1">
                         Enable
                     </a>
                     {% endif %}
 
-                    {% if can_disable_job and instance.enabled %}
-                    <a href="{% url 'job_disable' instance.id %}" class="btn btn-warning py-1">
+                    {% if perms.etl_app.can_disable_job and instance.enabled %}
+                    <a data-method="post" href="{% url 'job_disable' instance.id %}" class="btn btn-warning py-1">
                         Disable
                     </a>
                     {% endif %}
 
                     <!-- Edit Job -->
-                    {% if can_edit_job %}
+                    {% if perms.etl_app.can_edit_job %}
                     <a href="{% url 'job_edit' instance.id %}" class="btn btn-info py-1">
                         Edit
                     </a>
                     {% endif %}
 
                     <!-- Delete Job -->
-                    {% if can_delete_job %}
-                    <a href="{% url 'job_delete' instance.id %}" class="btn btn-danger py-1">
+                    {% if perms.etl_app.can_delete_job %}
+                    <a data-method="post" href="{% url 'job_delete' instance.id %}" class="btn btn-danger py-1">
                         Delete
                     </a>
                     {% endif %}
@@ -287,16 +287,16 @@
                         <div class="dropdown">
                         <button type="button" class="btn p-0 dropdown-toggle hide-arrow" data-bs-toggle="dropdown"><i class="bx bx-dots-vertical-rounded"></i></button>
                         <div class="dropdown-menu">
-                            {% if can_view_task %}
+                            {% if perms.etl_app.can_view_task %}
                             <a class="dropdown-item" href="{% url 'task_detail' task.id %}"><i class="bx bx-detail me-1"></i> Details</a>
                             {% endif %}
 
-                            {% if can_edit_task %}
+                            {% if perms.etl_app.can_edit_task %}
                             <a class="dropdown-item" href="{% url 'task_edit' task.id %}"><i class="bx bx-edit me-1"></i> Edit</a>
                             {% endif %}
 
-                            {% if can_delete_task %}
-                            <a class="dropdown-item" href="{% url 'task_delete' task.id %}"><i class="bx bx-trash me-1"></i> Delete</a>
+                            {% if perms.etl_app.can_delete_task %}
+                            <a class="dropdown-item" data-method="post" href="{% url 'task_delete' task.id %}"><i class="bx bx-trash me-1"></i> Delete</a>
                             {% endif %}
                         </div>
                         </div>
@@ -366,16 +366,16 @@
                                 <div class="dropdown">
                                     <button type="button" class="btn p-0 dropdown-toggle hide-arrow" data-bs-toggle="dropdown"><i class="bx bx-dots-vertical-rounded"></i></button>
                                     <div class="dropdown-menu">
-                                        {% if can_view_task %}
+                                        {% if perms.etl_app.can_view_task %}
                                         <a class="dropdown-item" href="{% url 'task_detail' task.id %}"><i class="bx bx-detail me-1"></i> Details</a>
                                         {% endif %}
 
-                                        {% if can_edit_task %}
+                                        {% if perms.etl_app.can_edit_task %}
                                         <a class="dropdown-item" href="{% url 'task_edit' task.id %}"><i class="bx bx-edit me-1"></i> Edit</a>
                                         {% endif %}
 
-                                        {% if can_delete_task %}
-                                        <a class="dropdown-item" href="{% url 'task_delete' task.id %}"><i class="bx bx-trash me-1"></i> Delete</a>
+                                        {% if perms.etl_app.can_delete_task %}
+                                        <a class="dropdown-item" data-method="post" href="{% url 'task_delete' task.id %}"><i class="bx bx-trash me-1"></i> Delete</a>
                                         {% endif %}
                                     </div>
                                 </div>
@@ -408,7 +408,7 @@
 
             <!-- Container Body -->
             <div class="card-body" id="both-scrollbars-example" style="margin-bottom: 20px;">
-                <div id="log-container" style="white-space: pre-wrap; max-height: 400px;">{{ log|safe }}</div>
+                <div id="log-container" style="white-space: pre-wrap; max-height: 400px;">{{ log|safe }}</div>{# log is escaped server-side by tail_colored_log #}
             </div>
         </div>
         {% else %}
@@ -450,7 +450,7 @@
     // Initialize WebSocket
     const socket = new WebSocket("{{ WEBSOCKET_URL }}/ws/job/{{ instance.id }}/");
 
-    fetch("http://127.0.0.1:8000/job/{{ instance.id }}/issues/data")
+    fetch("{% url 'job_issues_data' instance.id %}")
     .then(response => response.json())
     .then(data => {
         console.log(data.issues.errors);

@@ -15,15 +15,13 @@ from web_project import TemplateLayout
 
 from django.shortcuts import render, redirect, get_object_or_404
 from django.utils.decorators import method_decorator
-from django.contrib.auth.decorators import login_required
+from django.contrib.auth.decorators import login_required, permission_required
 from django.views.decorators.http import require_GET, require_POST
 from django.urls import reverse
 from django.core.paginator import Paginator
 from django.views.generic import TemplateView
 from django.contrib.auth.mixins import PermissionRequiredMixin
-from django.core.exceptions import PermissionDenied
-from django.utils.safestring import mark_safe
-from django.http import HttpResponse
+from django.http import FileResponse, HttpResponse
 from django.contrib import messages
 from django.http import JsonResponse
 
@@ -36,7 +34,6 @@ from django.http import JsonResponse
 #   Extras
 #
 
-import re
 from os import path
 from math import floor
 
@@ -73,7 +70,6 @@ from apps.etl_app.filters import JobFilter, TaskFilter, IssueFilter
 #   Functions
 #
 
-from apps.etl_app.tasks import _launch_job
 from apps.etl_app.functions import tail_colored_log, count_lines
 
 
@@ -113,7 +109,7 @@ class JobTableView(PermissionRequiredMixin, TemplateView):
     """
 
     template_name = "etl_app/job/table.html"
-    permission_required = "task_app.can_view_jobs"
+    permission_required = "etl_app.can_view_jobs"
     page_size = 10
 
     def get_context_data(self, **kwargs):
@@ -157,24 +153,6 @@ class JobTableView(PermissionRequiredMixin, TemplateView):
                 "filter": filter,
                 "total_count": paginator.count,
                 "page_obj": page_obj,
-                "can_create_job": self.request.user.has_perm(
-                    "task_app.can_create_job"
-                ),
-                "can_edit_job": self.request.user.has_perm(
-                    "task_app.can_edit_job"
-                ),
-                "can_view_job": self.request.user.has_perm(
-                    "task_app.can_view_job"
-                ),
-                "can_enable_job": self.request.user.has_perm(
-                    "task_app.can_enable_job"
-                ),
-                "can_disable_job": self.request.user.has_perm(
-                    "task_app.can_disable_job"
-                ),
-                "can_delete_job": self.request.user.has_perm(
-                    "task_app.can_delete_job"
-                ),
             }
         )
         
@@ -209,7 +187,7 @@ class JobDetailView(PermissionRequiredMixin, TemplateView):
     """
     
     template_name = "etl_app/job/detail.html"
-    permission_required = "task_app.can_view_job"
+    permission_required = "etl_app.can_view_job"
     page_size = 10
 
     def get_context_data(self, **kwargs):
@@ -260,16 +238,8 @@ class JobDetailView(PermissionRequiredMixin, TemplateView):
         # Read the job's log file if it exists
         log_path = instance.log_path
         if log_path and path.isfile(log_path):
-            with open(log_path, "r") as log_file:
-                log_content = log_file.read()
-                
-                # Add color coding
-                # Add color coding only to the log level, not the date or the rest of the message
-                log_content = re.sub(r'(\[(INFO)\])', r'<span style="color: #4A90E2; font-weight: bold;">\1</span>', log_content)
-                log_content = re.sub(r'(\[(WARNING)\])', r'<span style="color: #FDD835; font-weight: bold;">\1</span>', log_content)
-                log_content = re.sub(r'(\[(ERROR)\])', r'<span style="color: #E57373; font-weight: bold;">\1</span>', log_content)
-
-                context["log"] = mark_safe(log_content)     
+            # Last lines only, HTML-escaped, with log levels coloured server-side.
+            context["log"] = tail_colored_log(filepath=log_path, offset=0, limit=JOB_LOG_TAIL_LINES)
         
                 
         # Create context
@@ -279,32 +249,8 @@ class JobDetailView(PermissionRequiredMixin, TemplateView):
                 "WEBSOCKET_URL": WEBSOCKET_URL,
                 "task_filter": tasks_filter,
                 "tasks_page_obj": tasks_page_obj,
-                "can_force_start_job": self.request.user.has_perm(
-                    "task_app.can_force_start_job"
-                ),
-                "can_enable_job": self.request.user.has_perm(
-                    "task_app.can_enable_job"
-                ),
-                "can_disable_job": self.request.user.has_perm(
-                    "task_app.can_disable_job"
-                ),
-                "can_edit_job": self.request.user.has_perm(
-                    "task_app.can_edit_job"
-                ),
-                "can_delete_job": self.request.user.has_perm(
-                    "task_app.can_delete_job"
-                ),
                 "trigger_history_page_obj": trigger_history_page_obj,
                 "trigger_history_filter": trigger_history_filter,
-                "can_edit_task": self.request.user.has_perm(
-                    "task_app.can_edit_task"
-                ),
-                "can_view_task": self.request.user.has_perm(
-                    "task_app.can_view_task"
-                ),
-                "can_delete_task": self.request.user.has_perm(
-                    "task_app.can_delete_task"
-                ),
             }
         )
 
@@ -316,7 +262,7 @@ class JobCreateView(PermissionRequiredMixin, TemplateView):
     """
     Class-based view for creating a new job.
 
-    This view requires users to be authenticated and have the 'task_app.can_create_job' permission.
+    This view requires users to be authenticated and have the 'etl_app.can_create_job' permission.
     It renders a form for job creation and handles both GET and POST requests.
 
     Attributes:
@@ -334,7 +280,7 @@ class JobCreateView(PermissionRequiredMixin, TemplateView):
     """
     
     template_name = "etl_app/job/create.html"
-    permission_required = "task_app.can_create_job"
+    permission_required = "etl_app.can_create_job"
     form_class = JobForm
         
     def get_context_data(self, **kwargs):
@@ -514,7 +460,7 @@ class JobEditView(PermissionRequiredMixin, TemplateView):
             HttpResponse: The HTTP response object.
     """
     template_name = 'etl_app/job/edit.html'
-    permission_required = 'auth.change_job'
+    permission_required = 'etl_app.can_edit_job'
     form_class = JobForm
 
     
@@ -693,92 +639,63 @@ class JobEditView(PermissionRequiredMixin, TemplateView):
 #   Actions
 #
 
+JOB_LOG_TAIL_LINES = 5000
+
+
+def _log_download(log_path, filename):
+    """Stream a log file instead of reading it into memory."""
+    if not log_path or not path.isfile(log_path):
+        return None
+    return FileResponse(open(log_path, 'rb'), as_attachment=True, filename=filename, content_type='text/plain')
+
+
 @login_required
-@require_GET
+@require_POST
+@permission_required("etl_app.can_disable_job", raise_exception=True)
 def job_disable(request, id):
     """
-    Resume a job instance and redirect to job detail page.
-    This view requires user authentication and 'can_resume_job' permission.
-    It retrieves a job by ID, calls its resume method, and redirects to the job detail page.
+    Disable a job (stops scheduling new tasks) and redirect to the job detail page.
 
-    Args:
-        request: The HTTP request object.
-        id (int): The ID of the job to resume.
-
-    Returns:
-        HttpResponseRedirect: Redirects to the job detail page.
-
-    Raises:
-        PermissionDenied: If user doesn't have 'can_resume_job' permission.
-        Http404: If job with given ID is not found.
-
-    Requires:
-        - User must be logged in (@login_required).
-        - Request method must be GET (@require_GET).
-        - User must have 'task_app.can_resume_job' permission.
+    Requires login, POST and the 'etl_app.can_disable_job' permission.
     """
     job = get_object_or_404(Job, id=id)
     job.disable()
-    return redirect(request.META.get('HTTP_REFERER', '/'))
+    return redirect("job_detail", id=job.id)
+
 
 @login_required
-@require_GET
+@require_POST
+@permission_required("etl_app.can_enable_job", raise_exception=True)
 def job_enable(request, id):
     """
-    Pause a job instance and redirect to job detail page.
-    This view requires user authentication and 'can_pause_job' permission.
-    It retrieves a job by ID, calls its pause method, and redirects to the job detail page.
+    Enable a job (resumes scheduling) and redirect to the job detail page.
 
-    Args:
-        request: The HTTP request object.
-        id (int): The ID of the job to pause.
-
-    Returns:
-        HttpResponseRedirect: Redirects to the job detail page.
-
-    Raises:
-        PermissionDenied: If user doesn't have 'can_pause_job' permission.
-        Http404: If job with given ID is not found.
-
-    Requires:
-        - User must be logged in (@login_required).
-        - Request method must be GET (@require_GET).
-        - User must have 'task_app.can_pause_job' permission.
+    Requires login, POST and the 'etl_app.can_enable_job' permission.
     """
     job = get_object_or_404(Job, id=id)
     job.enable()
-    return redirect(request.META.get('HTTP_REFERER', '/'))
+    return redirect("job_detail", id=job.id)
 
 
 @login_required
-@require_GET
+@require_POST
+@permission_required("etl_app.can_force_start_job", raise_exception=True)
 def job_force_start(request, id):
-    instance = get_object_or_404(Job, id=id)  # Assuming you have a Task model
-
-    instance.force_start()   
-    
-    return redirect(request.META.get('HTTP_REFERER', '/'))
+    """Queue a run of the job now. Requires the 'etl_app.can_force_start_job' permission."""
+    instance = get_object_or_404(Job, id=id)
+    instance.force_start()
+    messages.success(request, "Job queued to start.")
+    return redirect("job_detail", id=instance.id)
 
 
 @login_required
-@require_GET
+@require_POST
+@permission_required("etl_app.can_delete_job", raise_exception=True)
 def job_delete(request, id):
     """
-    Delete a job instance.
-    This view function handles the deletion of a Job object. It requires the user to be
-    authenticated and to have the 'can_delete_job' permission. If the job with the given ID
-    exists, it will be deleted and the user will be redirected to the jobs list page.
+    Delete a job (with its periodic task and conditions) and redirect to the jobs list.
 
-    Args:
-        request (HttpRequest): The HTTP request object.
-        id (int): The ID of the job to be deleted.
-
-    Returns:
-        HttpResponseRedirect: Redirects to the jobs list page after successful deletion.
-
-    Raises:
-        PermissionDenied: If the user doesn't have the required permission.
-        Http404: If the job with the given ID doesn't exist.
+    Requires login, POST and the 'etl_app.can_delete_job' permission.
     """
     instance = get_object_or_404(Job, id=id)
     instance.delete()
@@ -787,21 +704,27 @@ def job_delete(request, id):
 
 @login_required
 @require_GET
+@permission_required("etl_app.can_view_job", raise_exception=True)
 def job_log_download(request, id):
-    job = get_object_or_404(Job, id=id) 
+    job = get_object_or_404(Job, id=id)
+    response = _log_download(job.log_path, f"job_{id}_log.txt")
+    return response or HttpResponse('Log file not found.', status=404)
 
-    if path.exists(job.log_path):
-        # Open the log file in binary mode
-        with open(job.log_path, 'rb') as log_file:
-            response = HttpResponse(log_file.read(), content_type='text/plain')
-            # Set the Content-Disposition header to indicate a file download
-            response['Content-Disposition'] = f'attachment; filename="job_{id}_log.txt"'
-            return response
-    else:
-        return HttpResponse('Log file not found.', status=404)
+
+@login_required
+@require_POST
+@permission_required("etl_app.can_edit_job", raise_exception=True)
+def job_log_clear(request, id):
+    """Truncate the job's log file. Requires the 'etl_app.can_edit_job' permission."""
+    job = get_object_or_404(Job, id=id)
+    if job.log_path and path.isfile(job.log_path):
+        open(job.log_path, 'w').close()
+        messages.success(request, "Log cleared.")
+    return redirect("job_detail", id=job.id)
 
 @login_required
 @require_GET
+@permission_required("etl_app.can_view_job", raise_exception=True)
 def job_issues_data(request, id):
     job = get_object_or_404(Job, id=id)  
     
@@ -896,18 +819,6 @@ class TaskTableView(PermissionRequiredMixin, TemplateView):
                 "filter": filter,
                 "total_count": paginator.count,
                 "page_obj": page_obj,
-                "can_create_task": self.request.user.has_perm(
-                    "etl_app.can_create_task"
-                ),
-                "can_edit_task": self.request.user.has_perm(
-                    "etl_app.can_edit_task"
-                ),
-                "can_view_task": self.request.user.has_perm(
-                    "etl_app.can_view_task"
-                ),
-                "can_delete_task": self.request.user.has_perm(
-                    "etl_app.can_delete_task"
-                ),
             }
         )
         
@@ -1015,24 +926,6 @@ class TaskDetailView(PermissionRequiredMixin,TemplateView):
                 "filter": issues_filter,
                 "total_count": paginator.count,
                 "page_obj": issues_page_obj,
-                "can_cancel_task": self.request.user.has_perm(
-                    "task_app.can_cancel_task"
-                ),
-                "can_restart_task": self.request.user.has_perm(
-                    "task_app.can_restart_task"
-                ),
-                "can_resume_task": self.request.user.has_perm(
-                    "task_app.can_resume_task"
-                ),
-                "can_pause_task": self.request.user.has_perm(
-                    "task_app.can_pause_task"
-                ),
-                "can_edit_task": self.request.user.has_perm(
-                    "task_app.can_edit_task"
-                ),
-                "can_delete_task": self.request.user.has_perm(
-                    "task_app.can_delete_task"
-                ),
             }
         )
         return context
@@ -1043,7 +936,7 @@ class TaskCreateView(PermissionRequiredMixin, TemplateView):
     """
     Class-based view for creating a new task.
 
-    This view requires users to be authenticated and have the 'task_app.can_create_task' permission.
+    This view requires users to be authenticated and have the 'etl_app.can_create_task' permission.
     It renders a form for task creation and handles both GET and POST requests.
 
     Attributes:
@@ -1125,7 +1018,7 @@ class TaskEditView(PermissionRequiredMixin, TemplateView):
             HttpResponse: The HTTP response object.
     """
     template_name = 'etl_app/task/edit.html'
-    permission_required = "etl_app.change_task"
+    permission_required = "etl_app.can_edit_task"
     form_class = TaskForm
     
     def get_context_data(self, **kwargs):
@@ -1187,173 +1080,93 @@ class TaskEditView(PermissionRequiredMixin, TemplateView):
 
 
 @login_required
-@require_GET
+@require_POST
+@permission_required("etl_app.can_restart_task", raise_exception=True)
 def task_restart(request, id):
-    """
-    Restart a task instance and redirect to task detail page.
-    This view requires user authentication and 'can_restart_task' permission.
-    It retrieves a task by ID, calls its restart method, and redirects to the task detail page.
-    Args:
-        request: The HTTP request object
-        id (int): The ID of the task to restart
-    Returns:
-        HttpResponseRedirect: Redirects to the task detail page
-    Raises:
-        PermissionDenied: If user doesn't have 'can_restart_task' permission
-        Http404: If task with given ID is not found
-    Requires:
-        - User must be logged in (@login_required)
-        - Request method must be GET (@require_GET)
-        - User must have 'task_app.can_restart_task' permission
-    """
-
-    if not request.user.has_perm("task_app.can_restart_task"):
-        raise PermissionDenied
-
+    """Restart a task and redirect to its detail page. Requires 'etl_app.can_restart_task'."""
     instance = get_object_or_404(Task, id=id)
     instance.restart()
-
-    
     return redirect(reverse("task_detail", args=[instance.id]))
 
 
 @login_required
-@require_GET
+@require_POST
+@permission_required("etl_app.can_cancel_task", raise_exception=True)
 def task_cancel(request, id):
-    """
-    Cancel a task and redirect to task detail page.
-    This view cancels a specific task and redirects to the task detail page. It requires login and GET method.
-    Only users with 'can_cancel_task' permission can access this view.
-    Args:
-        request (HttpRequest): The HTTP request object
-        id (int): The ID of the task to be cancelled
-    Returns:
-        HttpResponseRedirect: Redirects to the task detail page
-    Raises:
-        PermissionDenied: If user doesn't have required permission
-        Http404: If task with given ID doesn't exist
-    Required Permissions:
-        - task_app.can_cancel_task
-    Decorators:
-        - @login_required
-        - @require_GET
-    """
-    if not request.user.has_perm("task_app.can_cancel_task"):
-        raise PermissionDenied
-
+    """Cancel a task and redirect to its detail page. Requires 'etl_app.can_cancel_task'."""
     instance = get_object_or_404(Task, id=id)
     instance.cancel()
-    
     return redirect(reverse("task_detail", args=[instance.id]))
 
 
 @login_required
-@require_GET
+@require_POST
+@permission_required("etl_app.can_delete_task", raise_exception=True)
 def task_delete(request, id):
-    """
-    Delete a task instance.
-    This view function handles the deletion of a Task object. It requires the user to be
-    authenticated and to have the 'can_delete_task' permission. If the task with the given ID
-    exists, it will be deleted and the user will be redirected to the current page.
-    Args:
-        request (HttpRequest): The HTTP request object.
-        id (int): The ID of the task to be deleted.
-    Returns:
-        HttpResponseRedirect: Redirects to the current page after successful deletion.
-    Raises:
-        PermissionDenied: If the user doesn't have the required permission.
-        Http404: If the task with the given ID doesn't exist.
-    """
-    if not request.user.has_perm("task_app.can_delete_task"):
-        raise PermissionDenied
-
+    """Delete a task and go back to its job (or the task list). Requires 'etl_app.can_delete_task'."""
     instance = get_object_or_404(Task, id=id)
+    job_id = instance.parent_job_id
     instance.delete()
-    previous_url = request.META.get('HTTP_REFERER', '/')
-    return redirect('tasks' if str(id) in previous_url else previous_url)
+    if job_id:
+        return redirect("job_detail", id=job_id)
+    return redirect("tasks")
 
 
 @login_required
-@require_GET
+@require_POST
+@permission_required("etl_app.can_pause_task", raise_exception=True)
 def task_pause(request, id):
-
-    if not request.user.has_perm("task_app.can_pause_task"):
-        raise PermissionDenied
-
     instance = get_object_or_404(Task, id=id)
     instance.pause()
     return redirect(reverse("task_detail", args=[instance.id]))
 
 
 @login_required
-@require_GET
+@require_POST
+@permission_required("etl_app.can_resume_task", raise_exception=True)
 def task_resume(request, id):
-
-    if not request.user.has_perm("task_app.can_resume_task"):
-        raise PermissionDenied
-
     instance = get_object_or_404(Task, id=id)
     instance.resume()
     return redirect(reverse("task_detail", args=[instance.id]))
 
 
-@login_required
-@require_GET
-def download_log(request, id):
-    task = get_object_or_404(Task, id=id)  # Assuming you have a Task model
-
-    if task.status in [task.Status.RUNNING, Task.Status.WAITING]:
+def _task_file_download(request, task, file_path, filename, missing_message):
+    if task.status in [Task.Status.RUNNING, Task.Status.WAITING]:
         messages.error(request, 'Task is still running. Please wait until it finishes.')
-        return redirect(request.META.get('HTTP_REFERER', '/'))  # Redirect to previous page
+        return redirect("task_detail", id=task.id)
 
-    if path.exists(task.log_path):
-        with open(task.log_path, 'rb') as log_file:
-            response = HttpResponse(log_file.read(), content_type='text/plain')
-            response['Content-Disposition'] = f'attachment; filename="task_{id}_log.txt"'
-            return response
-    else:
-        messages.error(request, 'Log file not found.')
-        return redirect(request.META.get('HTTP_REFERER', '/'))
+    response = _log_download(file_path, filename)
+    if response is None:
+        messages.error(request, missing_message)
+        return redirect("task_detail", id=task.id)
+    return response
 
 
 @login_required
 @require_GET
+@permission_required("etl_app.can_view_task", raise_exception=True)
 def download_log(request, id):
-    task = get_object_or_404(Task, id=id)  # Assuming you have a Task model
+    task = get_object_or_404(Task, id=id)
+    return _task_file_download(request, task, task.log_path, f"task_{id}_log.txt", 'Log file not found.')
 
-    if task.status in [task.Status.RUNNING, Task.Status.WAITING]:
+
+@login_required
+@require_POST
+@permission_required("etl_app.can_edit_task", raise_exception=True)
+def task_log_clear(request, id):
+    """Truncate a finished task's log file. Requires 'etl_app.can_edit_task'."""
+    task = get_object_or_404(Task, id=id)
+    if task.status in [Task.Status.RUNNING, Task.Status.WAITING]:
         messages.error(request, 'Task is still running. Please wait until it finishes.')
-        return redirect(request.META.get('HTTP_REFERER', '/'))  # Redirect to previous page
-
-    if path.exists(task.log_path):
-        with open(task.log_path, 'rb') as log_file:
-            response = HttpResponse(log_file.read(), content_type='text/plain')
-            response['Content-Disposition'] = f'attachment; filename="task_{id}_log.txt"'
-            return response
-    else:
-        messages.error(request, 'Log file not found.')
-        return redirect(request.META.get('HTTP_REFERER', '/'))
+    elif task.log_path and path.isfile(task.log_path):
+        open(task.log_path, 'w').close()
+        messages.success(request, "Log cleared.")
+    return redirect("task_detail", id=task.id)
 
 
 @login_required
 @require_GET
+@permission_required("etl_app.can_view_task", raise_exception=True)
 def download_db(request, id):
-    task = get_object_or_404(Task, id=id)  # Assuming you have a Task model
-    
-    if task.status == task.Status.RUNNING or task.status == Task.Status.WAITING:
-        messages.error(request, 'Task is still running. Please wait until it finishes.')
-        return redirect(request.META.get('HTTP_REFERER', '/'))  # Redirect to previous page
-    
-    if task.sql_path and path.exists(task.sql_path):
-        # Open the log file in binary mode
-        with open(task.sql_path, 'rb') as sql_file:
-            response = HttpResponse(sql_file.read(), content_type='text/plain')
-            # Set the Content-Disposition header to indicate a file download
-            response['Content-Disposition'] = f'attachment; filename="task_{id}_db.sql"'
-            return response
-    else:
-        messages.error(request, 'Database file not found.')
-        return redirect(request.META.get('HTTP_REFERER', '/'))
-    
-    
-
+    task = get_object_or_404(Task, id=id)
+    return _task_file_download(request, task, task.sql_path, f"task_{id}_db.sql", 'Database file not found.')

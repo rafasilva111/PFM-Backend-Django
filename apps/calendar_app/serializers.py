@@ -19,7 +19,14 @@ class CalendarEntryPatchSerializer(serializers.ModelSerializer):
         model = CalendarEntry
         fields = '__all__'
         read_only_fields = ['id','user']
-        
+
+    def validate_recipe(self, recipe):
+        # Only recipes the user can see (public, or their own private ones).
+        user = self.context.get('user')
+        if recipe is not None and user is not None and not recipe.is_public and recipe.created_by_id != user.id:
+            raise serializers.ValidationError("Recipe not found.")
+        return recipe
+
         
 
     def update(self, instance, validated_data):

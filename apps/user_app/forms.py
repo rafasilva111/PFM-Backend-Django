@@ -5,20 +5,15 @@
 ## 
 #   Default
 ##
-import json
 
 
 ##
 #   Django
 ##
 from django import forms
-from django.db.models import Q
 from django.core.exceptions import ValidationError
-from django_celery_beat.models import CrontabSchedule, PeriodicTask
-from django.contrib.auth.forms import AuthenticationForm, UserCreationForm, PasswordResetForm,SetPasswordForm,  authenticate, get_user_model, password_validation
-from django.utils import timezone
+from django.contrib.auth.forms import UserCreationForm, PasswordResetForm,SetPasswordForm,  password_validation
 from django.conf import settings
-from django.utils.safestring import mark_safe
 from apps.common.models import  ProcessType
 ## 
 #   Api Swagger
@@ -28,7 +23,6 @@ from apps.common.models import  ProcessType
 ## 
 #   Extras
 ##
-from datetime import date,datetime
 
 
 ###
@@ -38,12 +32,12 @@ from datetime import date,datetime
 ##
 #   Models
 #
-from apps.user_app.models import User, Group, Invitation, Company
+from django.contrib.auth.models import Group
+from apps.user_app.models import User, Invitation, Company
 
 ##
 #   Contants
 #
-from apps.user_app.constants import REGISTER_MINIMUM_AGE
 
 from django_recaptcha.fields import ReCaptchaField
 from django_recaptcha.widgets import ReCaptchaV2Checkbox
@@ -83,87 +77,6 @@ class LoginForm(forms.Form):
         if settings.DEBUG:
             self.fields['captcha'] = forms.CharField(required=False, widget=forms.HiddenInput())
     
-class RegisterForm(UserCreationForm):
-    name = forms.CharField(
-        widget=forms.TextInput(
-            attrs={
-                "placeholder": "Name",
-                "class": "form-control"
-            }
-        ))
-    
-    username = forms.CharField(
-        widget=forms.TextInput(
-            attrs={
-                "placeholder": "Username",
-                "class": "form-control"
-            }
-        ))
-    
-    
-    birth_date = forms.DateField(
-        label="Birthdate",
-        widget=forms.DateInput(
-            attrs={
-                "placeholder": "YYYY-MM-DD",
-                "class": "form-control",
-                "type": "date"  # This adds the date picker
-            }
-        ))
-    
-    email = forms.CharField(
-        widget=forms.EmailInput(
-            attrs={
-                "placeholder": "Email",
-                "class": "form-control"
-            }
-        ))
-    
-    password1 = forms.CharField(
-        label="Password",
-        widget=forms.PasswordInput(
-            attrs={
-                "placeholder": "Password",
-                "class": "form-control"
-            }
-        ))
-    
-    password2= forms.CharField(
-        label="Confirm Password",
-        widget=forms.PasswordInput(
-            attrs={
-                "placeholder": "Confirm Password",
-                "class": "form-control"
-            }
-        ))
-    
-
-    class Meta:
-        model = User
-        fields = ['name', 'email','birth_date', 'username', 'password1', 'password2']
-
-    def clean(self):
-        cleaned_data = super().clean()
-
-        birth_date = cleaned_data.get("birth_date")
-        if birth_date:
-            birth_datetime = datetime.combine(birth_date, datetime.min.time())
-            # Making birth_date aware
-            birth_date_aware = timezone.make_aware(birth_datetime, timezone=timezone.get_current_timezone())
-            # Update age in cleaned_data
-            age = self.calculate_age(birth_date_aware)
-            if age < REGISTER_MINIMUM_AGE:
-                self.add_error('birth_date', "You must be at least 18 years old to register.")
-    
-    def calculate_age(self, birthdate):
-        today = today = timezone.now().date()
-        age = today.year - birthdate.year - ((today.month, today.day) < (birthdate.month, birthdate.day))
-        return age
-
-##
-#   Password Reset Forms
-#
-
 class ResetForm(PasswordResetForm):
     email = forms.EmailField(widget=forms.EmailInput(attrs={
         'class': 'form-control',
@@ -467,36 +380,33 @@ class UserEditForm(forms.ModelForm):
         
         super(UserEditForm, self).__init__(*args, **kwargs)
 
-        # Edit Permissions
-        
-        if not user.is_staff:
-            self.fields['email'].widget.attrs['readonly'] = 'readonly'
-            self.fields['type'].widget.attrs['readonly'] = 'readonly'
+        # Remember the stored type: ModelForm validation updates self.instance in place.
+        self._original_type = self.instance.type
+
+        # Edit Permissions: only superusers and application admins may change a
+        # user's email or account type. Disabled fields are ignored on POST, so
+        # this is enforced server-side, not just in the browser.
+        if not (user.is_superuser or user.type == User.UserType.APP_ADMIN):
+            for field in ('email', 'type'):
+                if field in self.fields:
+                    self.fields[field].disabled = True
 
     def save(self, commit=True):
-        # Check if type has changed
         instance = super(UserEditForm, self).save(commit=False)
-        
-        if self.instance.type != self.cleaned_data['type']:
+        type_changed = self._original_type != instance.type
 
-            # Clear old groups
-            instance.groups.clear()
-
-            # Add new groups
-            if self.cleaned_data['type'] == User.UserType.NORMAL:
-                group = Group.objects.get(name=User.UserType.NORMAL)
-                instance.groups.add(group)
-            if self.cleaned_data['type'] == User.UserType.STAFF:
-                group = Group.objects.get(name=User.UserType.STAFF)
-                instance.is_staff = True
-                instance.groups.add(group)
-            if self.cleaned_data['type'] == User.UserType.SUPERUSER:
-                group = Group.objects.get(name=User.UserType.SUPERUSER)
-                instance.is_superuser = True    
-                instance.groups.add(group)
+        if type_changed:
+            # Staff-type accounts get Django's is_staff flag; others lose it.
+            instance.is_staff = instance.type in (User.UserType.APP_STAFF, User.UserType.APP_ADMIN)
 
         if commit:
             instance.save()
+            if type_changed:
+                # Each user type has a permission group of the same name (create_groups).
+                instance.groups.clear()
+                group = Group.objects.filter(name=instance.type).first()
+                if group:
+                    instance.groups.add(group)
         return instance
 
 

@@ -2,9 +2,7 @@ from django.db import models
 from django.db.models import Avg, Count
 from apps.user_app.models import User
 from apps.common.models import BaseModel
-import urllib.parse
-
-from config.settings import FIREBASE_TOKEN
+from apps.common.functions import signed_image_url
 
 ###
 #   Recipe Models
@@ -61,6 +59,54 @@ class NutritionInformation(BaseModel):
         db_table = 'nutrition_information'
 
 
+class RecipeQuerySet(models.QuerySet):
+
+    def with_stats(self, user=None):
+        """
+        Annotate everything the recipe serializers need so a list costs a fixed
+        number of queries instead of ~7 per recipe:
+        likes_c, saves_c, avg_rating and, for ``user``, liked / saved / rated.
+        """
+        from django.db.models import Exists, IntegerField, OuterRef, Subquery
+        from django.db.models.functions import Coalesce
+
+        liked_through = Recipe.users_liked.through
+        saved_through = Recipe.users_saved.through
+
+        def _count(through):
+            return Coalesce(
+                Subquery(
+                    through.objects.filter(recipe_id=OuterRef('pk'))
+                    .order_by().values('recipe_id').annotate(c=Count('pk')).values('c'),
+                    output_field=IntegerField(),
+                ),
+                0,
+            )
+
+        qs = self.select_related('created_by').prefetch_related('tags').annotate(
+            likes_c=_count(liked_through),
+            saves_c=_count(saved_through),
+            avg_rating=Subquery(
+                RecipeRating.objects.filter(recipe_id=OuterRef('pk'))
+                .order_by().values('recipe_id').annotate(a=Avg('rating')).values('a')
+            ),
+        )
+        if user is not None and getattr(user, 'is_authenticated', False):
+            qs = qs.annotate(
+                is_liked=Exists(liked_through.objects.filter(recipe_id=OuterRef('pk'), user_id=user.id)),
+                is_saved=Exists(saved_through.objects.filter(recipe_id=OuterRef('pk'), user_id=user.id)),
+                user_rating=Subquery(
+                    RecipeRating.objects.filter(recipe_id=OuterRef('pk'), user_id=user.id).values('rating')[:1]
+                ),
+            )
+        return qs
+
+    def visible_to(self, user):
+        """Public recipes plus the user's own private ones."""
+        from django.db.models import Q
+        return self.filter(Q(is_public=True) | Q(created_by=user))
+
+
 class Recipe(BaseModel):
     title = models.CharField(max_length=255, null=False)
     description = models.TextField( null=False)
@@ -95,31 +141,38 @@ class Recipe(BaseModel):
         """
         Returns the image URL for the recipe.
         """
-        if self.image:
-            encoded_path = urllib.parse.quote(self.image, safe='')
-            return f"https://firebasestorage.googleapis.com/v0/b/project-food-manager.firebasestorage.app/o/{encoded_path}?alt=media&token={FIREBASE_TOKEN}"
-        return None
+        return signed_image_url(self.image)
+
+    objects = RecipeQuerySet.as_manager()
+
+    # The properties use the annotations from RecipeQuerySet.with_stats() when present.
 
     @property
     def likes(self):
+        if hasattr(self, 'likes_c'):
+            return self.likes_c
         return self.users_liked.count()
-    
+
     @property
     def saves(self):
+        if hasattr(self, 'saves_c'):
+            return self.saves_c
         return self.users_saved.count()
-    
-    @property
-    def saves(self):
-        return self.users_saved.count()
-    
+
     @property
     def rating(self):
-        return self.ratings.aggregate(avg_rating=Avg('rating'))['avg_rating'] or self.source_rating or 0.0
-        
-    
+        if hasattr(self, 'avg_rating'):
+            avg = self.avg_rating
+        else:
+            avg = self.ratings.aggregate(avg_rating=Avg('rating'))['avg_rating']
+        return avg or self.source_rating or 0.0
 
     class Meta:
         ordering = ['-views']  # Order recipes by views in descending order
+        indexes = [
+            models.Index(fields=['-views'], name='recipe_views_idx'),
+            models.Index(fields=['created_at'], name='recipe_created_at_idx'),
+        ]
         permissions = [
             ("can_view_recipe", "Can view Recipe's details"),
             ("can_view_recipes", "Can view Recipes list"),

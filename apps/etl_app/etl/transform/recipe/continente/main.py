@@ -1,9 +1,9 @@
 # === Imports ===
 import threading
 import json
+import os
 from playhouse.shortcuts import model_to_dict
 import google.generativeai as genai
-from peewee import OperationalError
 import concurrent.futures
 
 # === Custom Functions and Constants ===
@@ -15,7 +15,6 @@ from apps.etl_app.functions import (
     strip_markdown_json,
     print_header,
     print_sub_header,
-    retry_db_operation,
 )
 from apps.etl_app.constants import TRANSFORM_CONTINENTE_RECIPES_DB, eu_reference_intake
 from apps.etl_app.etl.extract.recipe.continente.models import (
@@ -330,7 +329,7 @@ def transform_recipes(logger, task, threads, database):
     stopping_condition_triggered = False
 
     # Log the start of the transform process
-    print_sub_header(logger, f"Starting Recipe Transformation")
+    print_sub_header(logger, "Starting Recipe Transformation")
 
     # === STEP 1: COMPUTE STOPPING OFFSET =======================================
     # Compute stopping offset if a threshold condition is defined
@@ -450,7 +449,7 @@ def tansform_recipes_ai(logger, task):
     ingredients_json = json.dumps(ingredient_dicts, ensure_ascii=False, indent=4)
    
     # Configure API Key
-    genai.configure(api_key="")
+    genai.configure(api_key=os.environ.get("GEMINI_API_KEY", ""))
 
     # Create the model
     model = genai.GenerativeModel(model_name="gemini-1.5-flash")

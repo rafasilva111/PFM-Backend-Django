@@ -1,0 +1,39 @@
+# Runtime dependencies (web, Celery worker, beat). Compile with:
+#   uv pip compile requirements/base.in -o requirements/base.txt --python-version 3.12 --generate-hashes
+Django>=5.2,<5.3
+djangorestframework>=3.16
+djangorestframework-simplejwt>=5.5
+drf-yasg>=1.21.10
+django-celery-beat>=2.8
+django-extensions>=4.1
+django-filter>=25.1
+django-multiselectfield>=1.0
+django-ratelimit>=4.1
+django-recaptcha>=4.1
+django-timezone-field>=7.1
+channels>=4.2
+channels-redis>=4.2
+daphne>=4.1
+gunicorn>=23.0
+uvicorn[standard]>=0.34
+whitenoise>=6.9
+psycopg2-binary>=2.9.10
+redis>=6.2
+celery>=5.5
+flower>=2.0.1
+firebase-admin>=6.8
+requests>=2.32.4
+urllib3>=2.5
+python-dotenv>=1.1
+Markdown>=3.8
+pytz
+
+# ETL
+beautifulsoup4>=4.13
+selenium>=4.32
+playwright>=1.55
+peewee>=3.18
+marshmallow>=3.26,<4
+Unidecode>=1.4
+symspellpy>=6.9
+google-generativeai>=0.8.5

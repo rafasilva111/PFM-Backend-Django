@@ -8,17 +8,11 @@
 #
 
 from django.test import TestCase
-from django.urls import reverse
-from django.utils import timezone
-from django.contrib.auth.models import Group, Permission
-from django.test import override_settings
-import unittest
 
 ##
 #   Extras
 #
 
-import inspect
 
 
 ###
@@ -30,7 +24,6 @@ import inspect
 #   Models
 #
 
-from apps.user_app.models import User, Invitation, Company
 
 
 
@@ -48,7 +41,7 @@ from apps.user_app.models import User, Invitation, Company
 #   Functions
 #
 
-from apps.common.tests.functions import print_prologue, create_test_users, create_test_company, perm_string
+from apps.common.tests.functions import print_prologue, create_test_users, create_test_company
 
 
 ##
@@ -159,7 +152,11 @@ class _BaseViewTestCase(TestCase):
     
         # Check if the dropdown options are present in the response content
         for option, permission in expected_options.items():
-            self.assertTrue(response.context[permission]) # Decode the response content
+            user = response.wsgi_request.user
+            self.assertTrue(
+                any(p.split('.', 1)[1] == permission for p in user.get_all_permissions()),
+                f"User should have '{permission}' to see '{option}'.",
+            )
             self.assertContains(response, option, msg_prefix = f"Expected option '{option}' not found in response.")
         
         # Check that no unexpected options are present
@@ -206,7 +203,7 @@ class _BaseViewFunctionTestCase(TestCase):
         
         print_prologue()
         
-        response = self.client.get(self.url)
+        response = self.client.post(self.url)
         self.assertRedirects(response, f"/login?next={self.url}")
         
         print("\n")
@@ -235,8 +232,8 @@ class _BaseViewFunctionTestCase(TestCase):
         
         self.assertEqual(has_permission, should_have_permission, f"User with UserType '{user.type}' permission check mismatch for '{self.permission}' defined in Security Rules.")
 
-        # Use the Django test client to hit the URL
-        response = self.client.get(self.url)
+        # Actions are POST-only
+        response = self.client.post(self.url)
 
         # Assertions
         self.assertEqual(response.status_code, expected_status_code, f"User with UserType '{user.type}' expected status {expected_status_code} but got {response.status_code}")

@@ -21,17 +21,31 @@ import os
 #   Views 
 #
 
-from apps.common.views import DashboardsView, ReadMeView,TermsAndConditionsView, total_task_chart_data,total_task_report_chart_data
-from apps.user_app.views import LoginView,RegisterView,LogoutView,\
+from apps.common.views import DashboardsView, ReadMeView,TermsAndConditionsView, total_task_chart_data,total_task_report_chart_data, health
+from apps.user_app.views import LoginView,LogoutView,\
     PasswordResetView,PasswordResetDoneView,PasswordResetConfirmView,PasswordResetCompleteView
 from django.views.generic import TemplateView
 ##
 #   Views 
 #
 
-from web_project.views import SystemView
+from django.contrib.admin.views.decorators import staff_member_required
+
+
+def _docs_view(view):
+    """Staff only unless PUBLIC_API_DOCS is on (checked per request)."""
+    protected = staff_member_required(view, login_url='login')
+
+    def wrapper(request, *args, **kwargs):
+        if settings.PUBLIC_API_DOCS:
+            return view(request, *args, **kwargs)
+        return protected(request, *args, **kwargs)
+
+    return wrapper
+
 
 urlpatterns = [
+    path("health", health, name="health"),
     
     
     
@@ -45,7 +59,6 @@ urlpatterns = [
     path("", DashboardsView.as_view(), name="home"),
     
     path('login', LoginView.as_view(), name="login"),
-    path('register', RegisterView.as_view(), name="register"),
     path('logout', LogoutView.as_view(), name="logout"), 
     
     path('password_reset', PasswordResetView.as_view(), name="password_reset"),
@@ -64,8 +77,9 @@ urlpatterns = [
     path("total-task-chart-data", total_task_chart_data, name="total_task_chart_data"),
     path("total-task-report-chart-data", total_task_report_chart_data, name="total_task_report_chart_data"),
     
-    path('docs/', TemplateView.as_view(template_name='index.html'), name='general_docs'),
-    path('docs/<path:path>', serve, {
+    # Internal (Sphinx) docs: staff only unless PUBLIC_API_DOCS is on.
+    path('docs/', _docs_view(TemplateView.as_view(template_name='index.html')), name='general_docs'),
+    path('docs/<path:path>', _docs_view(serve), {
         'document_root': os.path.join(settings.BASE_DIR, 'docs/build/html'),
     }),
     

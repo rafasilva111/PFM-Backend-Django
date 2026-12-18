@@ -17,3 +17,8 @@ class Notification(BaseModel):
     comment = models.ForeignKey(Comment,blank=True, null=True, on_delete=models.CASCADE)
     seen = models.BooleanField(default=False)
     type = models.IntegerField(default=-1)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=['to_user', 'seen'], name='notification_user_seen_idx'),
+        ]

@@ -17,33 +17,27 @@ from django.shortcuts import render,redirect,get_object_or_404
 from django.utils.decorators import method_decorator
 from django.contrib.auth.decorators import login_required,permission_required
 from django.contrib.auth.mixins import PermissionRequiredMixin, LoginRequiredMixin
-from django.views.decorators.http import require_GET, require_POST
+from django.views.decorators.http import require_POST
 from django.views import View
 from django.urls import reverse
 from django.core.paginator import Paginator
 from django.views.generic import TemplateView
-from django.core.mail import send_mail
-from django.template.loader import render_to_string
 from django.conf import settings
 from django.core.exceptions import SuspiciousOperation
-from django.shortcuts import render, redirect
 from django.contrib.auth import login, logout, authenticate
-from django.conf import settings
-from django.views.generic import TemplateView
-import markdown
 from django.contrib.auth.tokens import default_token_generator
 from django.contrib import messages
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.http import HttpResponseRedirect
-from django.utils.http import  urlsafe_base64_decode
+from django.utils.http import urlsafe_base64_decode, url_has_allowed_host_and_scheme
+from django_ratelimit.decorators import ratelimit
 from django.utils.translation import gettext_lazy as _
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters
 from django.views.generic.edit import FormView
-from django.urls import reverse, reverse_lazy
-from django.contrib.messages import get_messages
+from django.urls import reverse_lazy
 from django.contrib.auth import login as auth_login
-from django.contrib.auth.views import PasswordResetConfirmView as BasePasswordResetConfirmView,PasswordResetView ,PasswordContextMixin,INTERNAL_RESET_SESSION_TOKEN
+from django.contrib.auth.views import PasswordResetView ,PasswordContextMixin,INTERNAL_RESET_SESSION_TOKEN
 import logging
 
 ##
@@ -54,7 +48,7 @@ import logging
 ##
 #   Extras
 #
-from web_project import TemplateLayout, TemplateHelper
+from web_project import TemplateHelper
 
 
 
@@ -77,7 +71,7 @@ from apps.user_app.models import User, Invitation, Company
 ##
 #   Forms
 #
-from apps.user_app.forms import LoginForm, RegisterForm, ResetForm, SetPasswordForm, InvitationForm, InvitationEditForm, \
+from apps.user_app.forms import LoginForm, ResetForm, SetPasswordForm, InvitationForm, InvitationEditForm, \
                             UserRegisterByInviteForm, UserEditForm, CompanyForm
 
 ##
@@ -96,7 +90,8 @@ from apps.user_app.filters import UserFilter, InvitationFilter, CompanyFilter
 #   Contants
 #
 
-from apps.common.constants import INVITATION_EMAIL_SUBJECT
+from apps.common.access import can_use_dashboard
+from apps.common.ratelimit import client_ip, LOGIN_RATE_PER_IP, LOGIN_RATE_PER_ACCOUNT, PASSWORD_RESET_RATE
 
 ##
 #   Logging
@@ -165,10 +160,15 @@ class LoginView(TemplateView):
         context = self.get_context_data()
         return self.render_to_response(context)
 
+    @method_decorator(ratelimit(key=client_ip, rate=LOGIN_RATE_PER_IP, method='POST', block=False))
+    @method_decorator(ratelimit(key='post:email', rate=LOGIN_RATE_PER_ACCOUNT, method='POST', block=False))
     def post(self, request):
         """
         Handles POST requests for user login. Authenticates the user using the provided email and password,
         manages session expiry based on the 'remember me' option, and redirects appropriately.
+
+        Only dashboard accounts (staff, company and admin users) may log in here, and
+        attempts are rate limited per client IP and per account.
 
         Parameters
         ----------
@@ -182,68 +182,33 @@ class LoginView(TemplateView):
             Renders the login template with form errors if authentication fails or the form is invalid.
         """
         instance_form = self.form_class(request.POST)
-        if instance_form.is_valid():
+        if getattr(request, 'limited', False):
+            instance_form.is_valid()
+            instance_form.add_error(None, "Too many login attempts. Please wait a minute and try again.")
+        elif instance_form.is_valid():
             email = instance_form.cleaned_data['email']
             password = instance_form.cleaned_data['password']
             remember_me = instance_form.cleaned_data['remember_me']
             user = authenticate(request, email=email, password=password)
-            if user is not None:
+            if user is not None and can_use_dashboard(user):
                 login(request, user)
                 if remember_me:
                     request.session.set_expiry(settings.SESSION_COOKIE_AGE)
                 else:
                     request.session.set_expiry(0)
-                next_url = request.GET.get('next', reverse('home'))
+                next_url = request.GET.get('next')
+                if not next_url or not url_has_allowed_host_and_scheme(
+                    next_url, allowed_hosts={request.get_host()}, require_https=request.is_secure()
+                ):
+                    next_url = reverse('home')
                 return redirect(next_url)
             else:
+                # Same message for wrong credentials and for app-only accounts,
+                # so the form doesn't reveal which emails exist.
                 instance_form.add_error("password", "Invalid email or password")
         context = self.get_context_data()
         context['form'] = instance_form
         return render(request, self.template_name, context)
-
-class RegisterView(View):
-    """
-    View for handling user registration.
-
-    Methods:
-        get(request): Handles GET requests and displays the registration form.
-        post(request): Handles POST requests, validates the form, creates a new user, and redirects to the login page on success.
-
-    Attributes:
-        form (RegisterForm): The registration form instance.
-    """
-    def get(self, request):
-        form = RegisterForm()
-        return render(request, 'accounts/register.html', {'form': form})
-
-    def post(self, request):
-        """
-        Handle POST request for user registration.
-
-        This method processes the registration form submitted by the user. It validates the form data,
-        attempts to create a new user, and handles any exceptions that may occur during the user creation process.
-
-        Args:
-            request (HttpRequest): The HTTP request object containing the form data.
-
-        Returns:
-            HttpResponse: A redirect to the login page with a success message if the user is registered successfully.
-                          Otherwise, it renders the registration page with the form and any error messages.
-        """
-        form = RegisterForm(request.POST)
-        if form.is_valid():
-            email = form.cleaned_data['email']
-            password = form.cleaned_data['password1']
-            try:
-                user = form.save()
-                return redirect('login', {"msg": "User registered successfully, please login"})
-            except Exception as e:
-                error_message = str(e)
-                if "EMAIL_EXISTS" in error_message:
-                    form.add_error("email", "Email already exists.")
-                else:
-                    form.add_error("password2", error_message)
-        return render(request, 'accounts/register.html', {'form': form})
 
 class LogoutView(LoginRequiredMixin,PasswordContextMixin,View):
     """
@@ -317,18 +282,6 @@ class InvitationTableView(PermissionRequiredMixin, TemplateView):
                 "filter": filter,
                 "total_count": paginator.count,
                 "page_obj": page_obj,
-                "can_view_invite": self.request.user.has_perm(
-                    "user_app.can_view_invite"
-                ),
-                "can_invite_user": self.request.user.has_perm(
-                    "user_app.can_invite_user"
-                ),
-                "can_edit_invite": self.request.user.has_perm(
-                    "user_app.can_edit_invite"
-                ),
-                "can_delete_invite": self.request.user.has_perm(
-                    "user_app.can_delete_invite"
-                ),
             }
         )
         
@@ -375,15 +328,6 @@ class InvitationDetailView(PermissionRequiredMixin, TemplateView):
         # Create context
         context.update({
             "instance": instance,
-            "can_resend_invite": self.request.user.has_perm(
-                "user_app.can_resend_invite"
-            ),
-            "can_edit_invite": self.request.user.has_perm(
-                "user_app.can_edit_invite"
-            ),
-            "can_delete_invite": self.request.user.has_perm(
-                "user_app.can_delete_invite"
-            ),
         })
         
         return self.render_to_response(context)
@@ -526,7 +470,7 @@ class InvitationView(PermissionRequiredMixin,TemplateView):
             Sends an email with the invitation link to the invited user.
     """
     template_name = 'user_app/invitation/create.html'
-    permission_required = 'auth.add_user'
+    permission_required = 'user_app.can_invite_user'
     form_class = InvitationForm
     
     def get_context_data(self, **kwargs):
@@ -562,7 +506,7 @@ class InvitationView(PermissionRequiredMixin,TemplateView):
             instance = instance_form.save(request.user)
 
             " Send tokenized invite email "
-            success = instance.send_invitation_email(instance)
+            success = instance.send_invitation_email()
             
             if success:
                 return redirect('invite_success')
@@ -592,7 +536,7 @@ class InvitationSuccessView(PermissionRequiredMixin, TemplateView):
     Methods:
         get_context_data(**kwargs): Adds additional context data to the template.
     """
-    permission_required = 'auth.add_user'
+    permission_required = 'user_app.can_invite_user'
     template_name = 'common/logged/success_page.html'
     
     def get_context_data(self, **kwargs):
@@ -723,8 +667,8 @@ class UserRegisterSuccessView(TemplateView):
 
 
 @login_required
-@require_GET
-@permission_required('user_app.can_delete_user', raise_exception=True)
+@require_POST
+@permission_required('user_app.can_delete_invite', raise_exception=True)
 def invite_delete(request, id):
     
     instance = get_object_or_404(Invitation, id=id)
@@ -733,8 +677,8 @@ def invite_delete(request, id):
     return redirect("invites")
 
 @login_required
-@require_GET
-@permission_required('user_app.can_resend_email', raise_exception=True)
+@require_POST
+@permission_required('user_app.can_resend_invite', raise_exception=True)
 def invite_resend(request, id):
     """
     Resend an invitation email to the user.
@@ -759,7 +703,7 @@ def invite_resend(request, id):
     else:
         messages.error(request, "Failed to resend invitation email. Please try again later.")
     
-    return redirect(request.META.get('HTTP_REFERER', '/'))
+    return redirect("invite_detail", id=instance.id)
 
 
 
@@ -778,14 +722,18 @@ class PasswordResetView(PasswordResetView):
     def get_context_data(self, **kwargs):
         context = TemplateLayout.init(self, super().get_context_data(**kwargs))
         context['layout_path'] = TemplateHelper.set_layout("layout_blank.html", context)
-        context['form'] = self.form_class()
+        context['form'] = kwargs.get('form') or self.form_class()
 
         return context
 
+    @method_decorator(ratelimit(key=client_ip, rate=PASSWORD_RESET_RATE, method='POST', block=False))
     def post(self, request, *args, **kwargs):
         self.form = self.form_class(request.POST)
 
-        if self.form.is_valid():
+        if getattr(request, 'limited', False):
+            self.form.is_valid()
+            self.form.add_error(None, "Too many password reset requests. Please try again later.")
+        elif self.form.is_valid():
             return super().post(request, *args, **kwargs)  # Let the default password reset logic run
 
         # If form is invalid, return the form with errors
@@ -930,7 +878,7 @@ class PasswordResetCompleteView(TemplateView):
 
 
 @method_decorator(login_required, name='dispatch')
-class UserTableView(LoginRequiredMixin, TemplateView):
+class UserTableView(PermissionRequiredMixin, TemplateView):
     """
     A view class that displays a paginated table of users with filtering capabilities.
     This view requires user authentication and specific permission to view users.
@@ -996,24 +944,6 @@ class UserTableView(LoginRequiredMixin, TemplateView):
                 "filter": filter,
                 "total_count": paginator.count,
                 "page_obj": page_obj,
-                "can_view_user": self.request.user.has_perm(
-                    "user_app.can_view_user"
-                ),
-                "can_invite_user": self.request.user.has_perm(
-                    "user_app.can_invite_user"
-                ),
-                "can_edit_user": self.request.user.has_perm(
-                    "user_app.can_edit_user"
-                ),
-                "can_enable_user": self.request.user.has_perm(
-                    "user_app.can_enable_user"
-                ),
-                "can_disable_user": self.request.user.has_perm(
-                    "user_app.can_disable_user"
-                ),
-                "can_delete_user": self.request.user.has_perm(
-                    "user_app.can_delete_user"
-                ),
             }
         )
         
@@ -1082,7 +1012,7 @@ class UserEditView(PermissionRequiredMixin, TemplateView):
             HttpResponse: The HTTP response object.
     """
     template_name = 'user_app/user/edit.html'
-    permission_required = 'auth.change_user'
+    permission_required = 'user_app.can_edit_user'
     form_class = UserEditForm
 
     def get_object(self):
@@ -1123,28 +1053,28 @@ class UserEditView(PermissionRequiredMixin, TemplateView):
 
 
 @login_required
-@require_GET
+@require_POST
 @permission_required('user_app.can_enable_user', raise_exception=True)
 def user_enable(request, id):
     instance = get_object_or_404(User, id=id)
     instance.is_active = True
-    instance.save()
-    
-    return redirect(request.META.get('HTTP_REFERER', '/'))
+    instance.save(update_fields=["is_active"])
+
+    return redirect("user_detail", id=instance.id)
 
 
 @login_required
-@require_GET
+@require_POST
 @permission_required('user_app.can_disable_user', raise_exception=True)
 def user_disable(request, id):
     instance = get_object_or_404(User, id=id)
     instance.is_active = False
-    instance.save()
-    
-    return redirect(request.META.get('HTTP_REFERER', '/'))
+    instance.save(update_fields=["is_active"])
+
+    return redirect("user_detail", id=instance.id)
 
 @login_required
-@require_GET
+@require_POST
 @permission_required('user_app.can_delete_user', raise_exception=True)
 def user_delete(request, id):
     instance = get_object_or_404(User, id=id)
@@ -1206,18 +1136,6 @@ class CompanyTableView(PermissionRequiredMixin, TemplateView):
                 "filter": filter,
                 "total_count": paginator.count,
                 "page_obj": page_obj,
-                "can_view_company": self.request.user.has_perm(
-                    "user_app.can_view_company"
-                ),
-                "can_create_company": self.request.user.has_perm(
-                    "user_app.can_create_company"
-                ),
-                "can_edit_company": self.request.user.has_perm(
-                    "user_app.can_edit_company"
-                ),
-                "can_delete_company": self.request.user.has_perm(
-                    "user_app.can_delete_company"
-                ),
             }
         )
         
@@ -1277,30 +1195,9 @@ class CompanyDetailView(PermissionRequiredMixin, TemplateView):
         # Create context
         context.update({
             "instance": instance,
-            "can_edit_company": self.request.user.has_perm(
-                "user_app.can_edit_company"
-            ),
-            "can_delete_company": self.request.user.has_perm(
-                "user_app.can_delete_company"
-            ),
             "filter": users_filter,
             "total_count": paginator.count,
             "page_obj": page_obj,
-            "can_view_user": self.request.user.has_perm(
-                "user_app.can_view_user"
-            ),
-            "can_edit_user": self.request.user.has_perm(
-                "user_app.can_edit_user"
-            ),
-            "can_enable_user": self.request.user.has_perm(
-                "user_app.can_enable_user"
-            ),
-            "can_disable_user": self.request.user.has_perm(
-                "user_app.can_disable_user"
-            ),
-            "can_delete_user": self.request.user.has_perm(
-                "user_app.can_delete_user"
-            ),
         })
         
         return self.render_to_response(context)
@@ -1345,7 +1242,7 @@ class CompanyEditView(PermissionRequiredMixin, TemplateView):
             HttpResponse: The HTTP response object.
     """
     template_name = 'user_app/company/edit.html'
-    permission_required = 'user_app.can_edit_invite'
+    permission_required = 'user_app.can_edit_company'
     form_class = CompanyForm
 
     
@@ -1492,7 +1389,7 @@ class CompanyCreateView(PermissionRequiredMixin,TemplateView):
 
 
 @login_required
-@require_GET
+@require_POST
 @permission_required('user_app.can_delete_company', raise_exception=True)
 def company_delete(request, id):
     instance = get_object_or_404(Company, id=id)

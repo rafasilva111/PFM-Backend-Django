@@ -4,23 +4,18 @@ import threading
 from playhouse.shortcuts import model_to_dict
 
 from apps.common.constants import FIREBASE_STORAGE_COMPANY_BUCKET, COMPANY_CONTINENTE
-from apps.common.functions import send_image_to_firebase, lower_and_underscore
+from apps.common.functions import lower_and_underscore
 from apps.etl_app.etl.load.ingredient.functions import persist_ingredient
 from apps.etl_app.etl.transform.ingredient.models import database_proxy, Ingredient as Ingredient_T, Tag as Tag_T
 from apps.etl_app.models import ProcessType
 
 from apps.ingredient_app.models import Ingredient, Tag
-from apps.user_app.models import Company
-import pickle
 from apps.etl_app.functions import (
-    start_db,
     check_if_task_stopped,
     check_task_stopping_condition,
-    start_sub_db,
     print_header,
     start_sub_db,
     print_sub_header,
-    retry_db_operation,
     update_simple_fields,
     sync_related
 )
@@ -167,7 +162,7 @@ def load_ingredients(logger, task, threads):
         LoadType.NONE: 0
     }
     
-    print_sub_header(logger, f"Starting Parallel Ingredients Loading")
+    print_sub_header(logger, "Starting Parallel Ingredients Loading")
     
     from apps.etl_app.models import ThresholdCondition
     OFFSET = None
@@ -222,7 +217,7 @@ def load_ingredients(logger, task, threads):
     print_sub_header(logger, "Ingredient Parallel Loading Completed")
           
     # === STEP 4: AUDIT DELETED INGREDIENTS =====================================
-    print_sub_header(logger, f"Auditing Deleted Ingredients")
+    print_sub_header(logger, "Auditing Deleted Ingredients")
     ingredient_name_transform_set = {ingredient.name for ingredient in instances_to_process}
     ingredient_name_load_set = {ingredient.name for ingredient in Ingredient.objects.filter(created_by__company=task.company)}
     removed_ingredients = Ingredient.objects.filter(
@@ -238,7 +233,7 @@ def load_ingredients(logger, task, threads):
     logger.info(f"  - Found {removed_ingredients.count()} deleted {task.process}.")
     logger.info("")
                 
-    print_sub_header(logger, f"Deleted Ingredients Auditing completed")
+    print_sub_header(logger, "Deleted Ingredients Auditing completed")
     
     return task, completed, load_statistics
 
@@ -300,7 +295,7 @@ def _load_ingredients(logger, task, resume):
     Entrypoint for loading ingredients for a company, checking if the process is implemented.
     """
     if ProcessType.INGREDIENTS.value not in task.company.processes:
-        logger.error(f"Company of task does not have an Ingredient's process.")
+        logger.error("Company of task does not have an Ingredient's process.")
         task.errors += 1
         task.save()
         return
@@ -308,7 +303,7 @@ def _load_ingredients(logger, task, resume):
     if task.company.name == COMPANY_CONTINENTE:
         return __load_ingredients(logger, task, resume)
     else:
-        logger.error(f"Company of task does not have an Ingredient's process implemented.")
+        logger.error("Company of task does not have an Ingredient's process implemented.")
         task.errors += 1
         task.save()
         return

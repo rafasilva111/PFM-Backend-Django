@@ -42,7 +42,7 @@
                         Enable
                     {% endif %}
                 </a>
-                <a href="{% url 'user_delete' record.id %}" class="btn btn-danger py-1">
+                <a data-method="post" href="{% url 'user_delete' record.id %}" class="btn btn-danger py-1">
                     Delete
                 </a>
                 

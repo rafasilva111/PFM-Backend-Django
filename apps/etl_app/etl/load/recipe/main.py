@@ -1,28 +1,23 @@
 # === Imports ===
+from apps.etl_app.etl.common.serialization import loads_blob
 import concurrent.futures
 import threading
 from playhouse.shortcuts import model_to_dict
 
 # === Custom Functions and Constants ===
 from apps.common.constants import FIREBASE_STORAGE_COMPANY_BUCKET, COMPANY_CONTINENTE
-from apps.common.functions import send_image_to_firebase, lower_and_underscore
+from apps.common.functions import lower_and_underscore
 from apps.etl_app.etl.load.recipe.functions import create_audit_log, persist_recipe
 from apps.etl_app.etl.transform.recipe.models import database_proxy, Recipe as Recipe_T,  NutritionInformation as NutritionInformation_T, Ingredient as Ingredient_T, Tag as Tag_T, UsefulTool as UsefulTool_T, IngredientQuantity as IngredientQuantity_T
 from apps.etl_app.models import ProcessType
 
 from apps.recipe_app.models import RecipeAuditLog, Recipe, Tag, UsefulTool, Preparation, Ingredient, IngredientQuantity, NutritionInformation
-from apps.user_app.models import Company
-from apps.common.constants import COMPANY_CONTINENTE
-import pickle
 from apps.etl_app.functions import (
-    start_db,
     check_if_task_stopped,
     check_task_stopping_condition,
-    start_sub_db,
     print_header,
     start_sub_db,
     print_sub_header,
-    retry_db_operation,
     update_simple_fields,
     sync_related
 )
@@ -117,7 +112,7 @@ def load_recipe(logger, task, recipe_t, stopping_offset):
     update_simple_fields(logger, task, recipe_obj, normalized, Recipe, mapped_changes)
 
     # 7.4 Sync preparation steps (1-to-many)
-    incoming_preparation = pickle.loads(incoming["preparation"])
+    incoming_preparation = loads_blob(incoming["preparation"])
     _changes = sync_related(
         existing_qs=recipe_obj.preparation.all(),
         incoming_list=incoming_preparation,
@@ -294,7 +289,7 @@ def load_recipes(logger, task, threads):
     }
     
     # Log the start of the transform process
-    print_sub_header(logger, f"Starting Parallel Recipes Loading")
+    print_sub_header(logger, "Starting Parallel Recipes Loading")
     
     # === STEP 1: COMPUTE STOPPING OFFSET =======================================
     from apps.etl_app.models import ThresholdCondition
@@ -352,7 +347,7 @@ def load_recipes(logger, task, threads):
     print_sub_header(logger, "Recipe Parallel Loading Completed")
           
     # === STEP 4: AUDIT DELETED RECIPES ==========================================
-    print_sub_header(logger, f"Auditing Deleted Recipes")
+    print_sub_header(logger, "Auditing Deleted Recipes")
     recipe_source_link_transform_set = {recipe.source_link for recipe in instances_to_process}
     recipe_source_link_load_set = {recipe.source_link for recipe in Recipe.objects.filter(created_by__company=task.company)}
     removed_recipes = Recipe.objects.filter(
@@ -368,7 +363,7 @@ def load_recipes(logger, task, threads):
     logger.info(f"  - Found {removed_recipes.count()} deleted {task.process}.")
     logger.info("")
                 
-    print_sub_header(logger, f"Deleted Recipes Auditing completed")
+    print_sub_header(logger, "Deleted Recipes Auditing completed")
     
     return task, completed, load_statistics
 
@@ -467,7 +462,7 @@ def _load_recipes(logger, task, resume):
         - Ensures that the company has the required recipe process before proceeding.
     """
     if ProcessType.RECIPES.value not in task.company.processes:
-        logger.error(f"Company of task does not have a Recipe's process.")
+        logger.error("Company of task does not have a Recipe's process.")
         task.errors += 1
         task.save()
         return
@@ -475,7 +470,7 @@ def _load_recipes(logger, task, resume):
     if task.company.name == COMPANY_CONTINENTE:
         return __load_recipes(logger, task, resume)
     else:
-        logger.error(f"Company of task does not have a Recipe's process implemented.")
+        logger.error("Company of task does not have a Recipe's process implemented.")
         task.errors += 1
         task.save()
         return

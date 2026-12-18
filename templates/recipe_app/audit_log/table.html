@@ -94,31 +94,31 @@
               <div class="dropdown-menu">
 
               <!-- Audit Log Details -->
-              {% if can_view_audit_log %}
+              {% if perms.recipe_app.can_view_audit_log %}
               <a class="dropdown-item" href="{% url 'audit_log_detail' instance.id %}" data-test-id="dropdown-details-button"><i class="bx bx-detail me-1"></i> Details</a>
               {% endif %}
               
               <!-- Accept Audit Log -->
-              {% if can_accept_audit_log and not instance.accepted %}
-                <a class="dropdown-item" href="{% url 'audit_log_accept' instance.id %}" data-test-id="dropdown-accept-audit-log-button"><i class="bx bx-edit me-1"></i> Accept </a>
+              {% if perms.recipe_app.can_accept_audit_log and not instance.accepted %}
+                <a class="dropdown-item" data-method="post" href="{% url 'audit_log_accept' instance.id %}" data-test-id="dropdown-accept-audit-log-button"><i class="bx bx-edit me-1"></i> Accept </a>
               {% endif %}
 
-              {% if can_accept_audit_log and instance.accepted %}
-                <a class="dropdown-item" href="{% url 'audit_log_unaccept' instance.id %}" data-test-id="dropdown-unaccept-audit-log-button"><i class="bx bx-edit me-1"></i> Unaccept </a>
+              {% if perms.recipe_app.can_accept_audit_log and instance.accepted %}
+                <a class="dropdown-item" data-method="post" href="{% url 'audit_log_unaccept' instance.id %}" data-test-id="dropdown-unaccept-audit-log-button"><i class="bx bx-edit me-1"></i> Unaccept </a>
               {% endif %}
               
               <!-- Review Audit Log -->
-              {% if can_accept_audit_log and not instance.reviewed %}
-                <a class="dropdown-item" href="{% url 'audit_log_review' instance.id %}" data-test-id="dropdown-review-audit-log-button"><i class="bx bx-edit me-1"></i> Review </a>
+              {% if perms.recipe_app.can_accept_audit_log and not instance.reviewed %}
+                <a class="dropdown-item" data-method="post" href="{% url 'audit_log_review' instance.id %}" data-test-id="dropdown-review-audit-log-button"><i class="bx bx-edit me-1"></i> Review </a>
               {% endif %}
 
-              {% if can_accept_audit_log and instance.reviewed %}
-                <a class="dropdown-item" href="{% url 'audit_log_unreview' instance.id %}" data-test-id="dropdown-unreview-audit-log-button"><i class="bx bx-edit me-1"></i> Unreview </a>
+              {% if perms.recipe_app.can_accept_audit_log and instance.reviewed %}
+                <a class="dropdown-item" data-method="post" href="{% url 'audit_log_unreview' instance.id %}" data-test-id="dropdown-unreview-audit-log-button"><i class="bx bx-edit me-1"></i> Unreview </a>
               {% endif %}
 
               <!-- Delete Audit Log -->
-              {% if can_delete_audit_log %}
-                <a class="dropdown-item" href="{% url 'audit_log_delete' instance.id %}" data-test-id="dropdown-delete-button"><i class="bx bx-trash me-1"></i> Delete</a>
+              {% if perms.recipe_app.can_delete_audit_log %}
+                <a class="dropdown-item" data-method="post" href="{% url 'audit_log_delete' instance.id %}" data-test-id="dropdown-delete-button"><i class="bx bx-trash me-1"></i> Delete</a>
               {% endif %}
               </div>
             </div>

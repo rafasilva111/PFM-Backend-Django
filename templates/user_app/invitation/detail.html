@@ -47,22 +47,22 @@
                     <!-- Top Options -->
 
                     <!-- Resend Email -->
-                    {% if can_resend_invite %}
-                    <a href="{% url 'invite_resend' instance.id %}" class="btn btn-warning py-1">
+                    {% if perms.user_app.can_resend_invite %}
+                    <a data-method="post" href="{% url 'invite_resend' instance.id %}" class="btn btn-warning py-1">
                         Resend Email
                     </a>
                     {% endif %}
 
                     <!-- Edit Invitation -->
-                    {% if can_edit_invite %}
+                    {% if perms.user_app.can_edit_invite %}
                     <a href="{% url 'invite_edit' instance.id %}" class="btn btn-info py-1">
                         Edit
                     </a>
                     {% endif %}
                     
                     <!-- Delete Invitation -->
-                    {% if can_delete_invite %}
-                    <a href="{% url 'invite_delete' instance.id %}" class="btn btn-danger py-1">
+                    {% if perms.user_app.can_delete_invite %}
+                    <a data-method="post" href="{% url 'invite_delete' instance.id %}" class="btn btn-danger py-1">
                         Delete
                     </a>
                     {% endif %}

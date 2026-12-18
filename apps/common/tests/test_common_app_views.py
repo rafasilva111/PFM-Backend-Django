@@ -1,11 +1,7 @@
 import pytest
-from django.urls import reverse
 from django.test import Client
-from django.http import HttpResponseServerError
 from apps.common.tests.functions import create_test_users
 from django.test import TestCase, override_settings
-from django.urls import path, reverse
-import types
 
 @pytest.fixture
 def client():

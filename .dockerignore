@@ -1,0 +1,28 @@
+# Secrets: never baked into an image
+.env
+.env.*
+!.env.example
+**/secrets/
+nginx/ssl-secrets/
+*.key
+*.pem
+
+# Local state
+.git/
+venv/
+.venv/
+**/__pycache__/
+*.py[cod]
+logs/
+staticfiles/
+apps/etl_app/logs/
+**/dbs/
+*.sqlite3
+*.db
+.pytest_cache/
+.ruff_cache/
+allure-results/
+docs/_build/
+bin/geckodriver*
+*.whl
+report.md

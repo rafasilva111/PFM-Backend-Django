@@ -1,21 +1,15 @@
 # === Imports ===
 import threading
 import json
-import math
-import re
 import traceback
 
-from playhouse.shortcuts import model_to_dict
-import google.generativeai as genai
-import concurrent.futures
 
 # === Custom Functions and Constants ===
-from apps.etl_app.constants import TRANSFORM_CONTINENTE_INGREDIENTS_DB, eu_reference_intake
+from apps.etl_app.constants import TRANSFORM_CONTINENTE_INGREDIENTS_DB
 
 from apps.etl_app.functions import (
     start_db,
     start_sub_db,
-    strip_markdown_json,
     check_if_task_stopped,
     check_task_stopping_condition,
     print_header,
@@ -37,12 +31,6 @@ from apps.etl_app.etl.transform.ingredient.models import (
     Tag as Tag_T,
     Image as Image_T,
 )
-from apps.etl_app.etl.transform.recipe.continente.functions import (
-    normalize_time,
-    normalize_portion,
-    normalize_quantity,
-)
-from apps.ingredient_app.models import Ingredient
 
 # === Through Models for M2M Relationships ===
 recipeTagThrough_E = Ingredient_E.tags.get_through_model()

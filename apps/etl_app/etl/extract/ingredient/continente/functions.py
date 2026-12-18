@@ -1,4 +1,3 @@
-import logging
 import re
 
 
@@ -25,9 +24,7 @@ def separate_unit_title(title):
     else:
         return None
 
-from peewee import SqliteDatabase
 
 # Transform Models
-from apps.etl_app.etl.extract.ingredient.continente.models import database_proxy as transform_database_proxy
 
 

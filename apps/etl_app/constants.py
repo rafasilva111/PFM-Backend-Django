@@ -1,8 +1,4 @@
-import os
 
-from flask_marshmallow import Marshmallow
-from peewee import SqliteDatabase
-from django.conf import settings
 from django.db import models
 
 
@@ -64,11 +60,10 @@ TRANSFORM_CONTINENTE_INGREDIENTS_DB = "apps/etl_app/etl/transform/ingredient/con
 
 """ Images Dict """
 
-PINGO_DOCE_IMAGES_FOLDER = f"apps/etl_app/recipe/extract/pingo_doce/images"
+PINGO_DOCE_IMAGES_FOLDER = "apps/etl_app/recipe/extract/pingo_doce/images"
 
 """ Marshmallow """
 
-ma = Marshmallow()
 
 """ Constants """
 

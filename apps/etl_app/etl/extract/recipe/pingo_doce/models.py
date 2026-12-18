@@ -1,20 +1,19 @@
-import pickle
+from apps.etl_app.etl.common.serialization import loads_blob
 from datetime import datetime
 
-from flask_marshmallow import Marshmallow
+from marshmallow import Schema
 from marshmallow import fields, pre_dump, EXCLUDE
 from peewee import  Model, CharField, BlobField, ForeignKeyField, FloatField, DateTimeField, ManyToManyField,DatabaseProxy
 
 
-ma = Marshmallow()
 
 
-class IngredientSchema(ma.Schema):
+class IngredientSchema(Schema):
     name = fields.String(required=True)
     quantity = fields.String(required=True)
 
 
-class PreparationSchema(ma.Schema):
+class PreparationSchema(Schema):
     step = fields.Integer(required=True)
     description = fields.String(required=True)
 
@@ -22,22 +21,22 @@ class PreparationSchema(ma.Schema):
 """ Goodbites server """
 
 
-class IngredientServerSchema(ma.Schema):
+class IngredientServerSchema(Schema):
     name = fields.String(required=True)
 
 
-class IngredientQuantityServerSchema(ma.Schema):
+class IngredientQuantityServerSchema(Schema):
     ingredient = fields.Nested(IngredientServerSchema, required=True)
     quantity_original = fields.String(required=True)
     quantity_normalized = fields.Float(required=False, dump_default=None)
 
 
-class PreparationServerSchema(ma.Schema):
+class PreparationServerSchema(Schema):
     step = fields.Integer(required=True)
     description = fields.String(required=True)
 
 
-class NutritionInformationServerSchema(ma.Schema):
+class NutritionInformationServerSchema(Schema):
     energia = fields.String(required=True)
     energia_perc = fields.String()
     gordura = fields.String(required=True)
@@ -57,11 +56,11 @@ class NutritionInformationServerSchema(ma.Schema):
         unknown = EXCLUDE
 
 
-class TagSchema(ma.Schema):
+class TagSchema(Schema):
     title = fields.String(required=True)
 
 
-class RecipeSchema(ma.Schema):
+class RecipeSchema(Schema):
     title = fields.String(required=True)
     description = fields.String(required=True)
     img_source = fields.String(required=False, dump_default="")
@@ -89,7 +88,7 @@ class RecipeSchema(ma.Schema):
     def unlist(self, data, **kwargs):
         # decode blob
         if data.preparation:
-            data.preparation = pickle.loads(data.preparation)
+            data.preparation = loads_blob(data.preparation)
 
         data.comments = 0
         return data
@@ -143,8 +142,8 @@ class Recipe(BaseModel):
     source_rating = FloatField(null=True)
     source_link = CharField(null=True)
 
-    created_date = DateTimeField(default=datetime.now(), null=False)
-    updated_date = DateTimeField(default=datetime.now(), null=False)
+    created_date = DateTimeField(default=datetime.now, null=False)
+    updated_date = DateTimeField(default=datetime.now, null=False)
 
 
 class Ingredient(BaseModel):

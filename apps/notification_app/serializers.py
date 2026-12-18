@@ -1,7 +1,4 @@
 from rest_framework import serializers
-from django.contrib.auth.hashers import make_password
-from datetime import datetime
-from pytz import timezone, utc
 from .models import Notification
 from apps.user_app.serializers import UserSimpleSerializer
 from apps.recipe_app.serializers import SimpleRecipeSerializer, CommentSerializer

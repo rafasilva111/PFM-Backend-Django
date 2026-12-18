@@ -13,7 +13,7 @@ from django.urls import  path
 #
 
 from apps.user_app.views import UserTableView, InvitationView, UserDetailView, UserEditView, InvitationSuccessView, UserRegisterView, UserRegisterSuccessView,\
-    user_enable, user_disable, user_delete,\
+    user_enable, user_disable, user_delete, company_delete,\
     CompanyTableView,CompanyDetailView, CompanyCreateView,CompanyEditView,\
     InvitationTableView,InvitationDetailView,InvitationEditView,\
     invite_delete, invite_resend
@@ -59,6 +59,6 @@ urlpatterns = [
     path("company/create", CompanyCreateView.as_view(), name="company_create"),
     path("company/<int:id>", CompanyDetailView.as_view(), name="company_detail"),
     path("company/<int:id>/edit", CompanyEditView.as_view(), name="company_edit"),
-    path("company/<int:id>/delete", user_delete, name="company_delete"),
+    path("company/<int:id>/delete", company_delete, name="company_delete"),
     
 ] 

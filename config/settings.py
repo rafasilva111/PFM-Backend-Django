@@ -10,11 +10,11 @@ For the full list of settings and their values, see
 https://docs.djangoproject.com/en/5.0/ref/settings/
 """
 import os
-import random
-import string
 from pathlib import Path
+from urllib.parse import quote
 from datetime import timedelta
 
+from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 from .template import  THEME_LAYOUT_DIR, THEME_VARIABLES
@@ -30,30 +30,50 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 # See https://docs.djangoproject.com/en/5.0/howto/deployment/checklist/
 
 
+def _env_list(name, default=""):
+    """Read a comma-separated environment variable into a list, ignoring blanks."""
+    return [item.strip() for item in os.environ.get(name, default).split(",") if item.strip()]
+
+
 # SECURITY WARNING: keep the secret key used in production secret!
-# If using the .env file for SECRET_KEY then comment below random SECRET_KEY generation code.
+# The process refuses to start without one, so every worker signs sessions and
+# password-reset tokens with the same key.
 SECRET_KEY = os.environ.get("SECRET_KEY")
 if not SECRET_KEY:
-    SECRET_KEY = "".join(random.choice(string.ascii_lowercase) for i in range(32))
+    raise ImproperlyConfigured("The SECRET_KEY environment variable is required.")
 
-# Current DJANGO_ENVIRONMENT
-ENVIRONMENT = os.environ.get("ENVIRONMENT", default="dev")
+# Current DJANGO_ENVIRONMENT. Defaults to production so a missing variable never
+# turns on debug pages.
+ENVIRONMENT = os.environ.get("ENVIRONMENT", default="production")
 
-DEBUG = ENVIRONMENT == "dev"
+# DEBUG can be set explicitly (DEBUG=1); otherwise it is only on in "dev".
+DEBUG = os.environ.get("DEBUG", "1" if ENVIRONMENT == "dev" else "0") == "1"
 
 
 # https://docs.djangoproject.com/en/dev/ref/settings/#allowed-hosts
+# Comma-separated, e.g. ALLOWED_HOSTS="goodbites.online,django"
+ALLOWED_HOSTS = _env_list("ALLOWED_HOSTS", "127.0.0.1,localhost,django")
+# Backwards compatibility with the previous single-value variables.
+ALLOWED_HOSTS += [h for h in (os.environ.get("ALLOWED_URL"), os.environ.get("ALLOWED_IP")) if h]
 
-ALLOWED_HOSTS = ["127.0.0.1", "localhost","0.0.0.0", "django", os.environ.get("ALLOWED_URL", None),os.environ.get("ALLOWED_IP", None),"172.19.128.1","192.168.1.81"]
-    
+# Comma-separated, e.g. CSRF_TRUSTED_ORIGINS="https://goodbites.online"
+CSRF_TRUSTED_ORIGINS = _env_list(
+    "CSRF_TRUSTED_ORIGINS", "https://127.0.0.1,https://localhost,https://goodbites.online"
+)
 
-CSRF_TRUSTED_ORIGINS = [
-    "https://127.0.0.1",
-    "https://localhost",
-    "https://goodbites.online",
-    f"https://{os.environ.get('ALLOWED_IP', None)}",
-    "http://192.168.1.81"
-    ]
+# HTTPS (nginx terminates TLS and forwards X-Forwarded-Proto)
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+if not DEBUG:
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_SSL_REDIRECT = os.environ.get("SECURE_SSL_REDIRECT", "1") == "1"
+    SECURE_HSTS_SECONDS = int(os.environ.get("SECURE_HSTS_SECONDS", "31536000"))
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+    # Preloading is hard to undo; opt in once every subdomain serves HTTPS.
+    SECURE_HSTS_PRELOAD = os.environ.get("SECURE_HSTS_PRELOAD", "0") == "1"
+    SECURE_CONTENT_TYPE_NOSNIFF = True
+    # Health checks and internal service-to-service calls use plain HTTP.
+    SECURE_REDIRECT_EXEMPT = [r"^health/?$"]
 
 
 
@@ -93,6 +113,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "apps.common.middleware.DashboardAccessMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
@@ -133,7 +154,24 @@ REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": (
         "rest_framework_simplejwt.authentication.JWTAuthentication",
     ),
+    "DEFAULT_PERMISSION_CLASSES": (
+        "rest_framework.permissions.IsAuthenticated",
+    ),
+    "EXCEPTION_HANDLER": "apps.api.exceptions.api_exception_handler",
+    "DEFAULT_THROTTLE_CLASSES": (
+        "rest_framework.throttling.ScopedRateThrottle",
+    ),
+    # nginx appends the client address to X-Forwarded-For; trust exactly one proxy.
+    "NUM_PROXIES": int(os.environ.get("NUM_PROXIES", "1")),
+    "DEFAULT_THROTTLE_RATES": {
+        "login": os.environ.get("THROTTLE_LOGIN", "5/min"),
+        "register": os.environ.get("THROTTLE_REGISTER", "10/hour"),
+    },
 }
+
+# Signs and verifies every JWT. Defaults to SECRET_KEY; set JWT_SIGNING_KEY to
+# rotate API tokens independently of sessions.
+JWT_SIGNING_KEY = os.environ.get("JWT_SIGNING_KEY") or SECRET_KEY
 
 SIMPLE_JWT = {
     "AUTH_TOKEN_CLASSES": ("rest_framework_simplejwt.tokens.AccessToken",),
@@ -142,7 +180,7 @@ SIMPLE_JWT = {
     "ROTATE_REFRESH_TOKENS": True,
     "BLACKLIST_AFTER_ROTATION": True,
     "ALGORITHM": "HS256",
-    "SIGNING_KEY": "your-signing-key",
+    "SIGNING_KEY": JWT_SIGNING_KEY,
     "VERIFYING_KEY": None,
     "AUTH_HEADER_TYPES": ("Bearer",),
     "USER_ID_FIELD": "id",
@@ -158,14 +196,14 @@ ASGI_APPLICATION = "config.asgi.application"
 
 POSTGRES_DB = os.environ.get("POSTGRES_DB", "goodbites")
 POSTGRES_USER = os.environ.get("POSTGRES_USER", "postgres")
-POSTGRES_PASSWORD = os.environ.get("POSTGRES_PASSWORD", "password")
+POSTGRES_PASSWORD = os.environ.get("POSTGRES_PASSWORD", "")
 POSTGRES_HOST = os.environ.get("POSTGRES_HOST", "localhost")
 POSTGRES_PORT = os.environ.get("POSTGRES_PORT", "5432")
 
 
 DATABASES = { 
         "default": {
-            "ENGINE": "django.db.backends.postgresql_psycopg2",
+            "ENGINE": "django.db.backends.postgresql",
             "NAME"    : POSTGRES_DB,
             "USER"    : POSTGRES_USER,
             "PASSWORD": POSTGRES_PASSWORD,
@@ -242,7 +280,16 @@ THEME_VARIABLES = THEME_VARIABLES
 # ------------------------------------------------------------------------------
 
 
-# Django logging configuration
+# Django logging configuration.
+# In containers set LOG_TO_FILE=0 so everything goes to stdout and the log driver
+# handles retention; otherwise files rotate at 10 MB, 5 backups.
+LOG_TO_FILE = os.environ.get("LOG_TO_FILE", "1") == "1"
+LOG_DIR = BASE_DIR / "logs"
+if LOG_TO_FILE:
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+
+_LOG_HANDLERS = ["console", "info_file", "error_file"] if LOG_TO_FILE else ["console"]
+
 LOGGING = {
     'version': 1,
     'disable_existing_loggers': False,
@@ -255,40 +302,48 @@ LOGGING = {
     },
     
     'handlers': {
-        'info_file': {
-            'level': 'INFO',
-            'class': 'logging.FileHandler',
-            'filename': os.path.join(BASE_DIR, 'logs', 'info.log'),
-            'formatter': 'verbose',
-        },
-        'error_file': {
-            'level': 'ERROR',
-            'class': 'logging.FileHandler',
-            'filename': os.path.join(BASE_DIR, 'logs', 'error.log'),
-            'formatter': 'verbose',
-        },
         'console': {
             'class': 'logging.StreamHandler',
             'formatter': 'verbose',
         },
+        **({
+            'info_file': {
+                'level': 'INFO',
+                'class': 'logging.handlers.RotatingFileHandler',
+                'filename': str(LOG_DIR / 'info.log'),
+                'maxBytes': 10 * 1024 * 1024,
+                'backupCount': 5,
+                'formatter': 'verbose',
+            },
+            'error_file': {
+                'level': 'ERROR',
+                'class': 'logging.handlers.RotatingFileHandler',
+                'filename': str(LOG_DIR / 'error.log'),
+                'maxBytes': 10 * 1024 * 1024,
+                'backupCount': 5,
+                'formatter': 'verbose',
+            },
+        } if LOG_TO_FILE else {}),
     },
-    
+
+    'root': {
+        'handlers': _LOG_HANDLERS,
+        'level': 'INFO',
+    },
+
     'loggers': {
         'django': {
-            'handlers': ['console', 'info_file', 'error_file'],
+            'handlers': _LOG_HANDLERS,
             'level': 'INFO',
-            'propagate': True,
+            'propagate': False,
         },
         'django.channels.server': {
-            'handlers': ['console', 'info_file', 'error_file'],
+            'handlers': _LOG_HANDLERS,
             'level': 'INFO',
             'propagate': False,
         },
     },
 }
-
-TIME_ZONE = "Europe/Lisbon"
-USE_TZ = True
 
 LOGIN_URL = "login"
 
@@ -308,16 +363,25 @@ EMAIL_HOST_PASSWORD = os.environ.get("EMAIL_HOST_PASSWORD")
 EMAIL_USE_TLS = True
 EMAIL_USE_SSL = False
 
-DEFAULT_FROM_EMAIL = 'no-replay@goodbites.online'
+DEFAULT_FROM_EMAIL = os.environ.get("DEFAULT_FROM_EMAIL", "no-reply@goodbites.online")
 
 AUTH_USER_MODEL = "user_app.User"
 
 # Celery
 # ------------------------------------------------------------------------------
 
-RABBITMQ_BROKER_URL = os.environ.get("RABBITMQ_BROKER_URL", "0.0.0.0:5672")
+# Either give the full CELERY_BROKER_URL, or RABBITMQ_BROKER_URL (host:port) plus
+# RABBITMQ_DEFAULT_USER / RABBITMQ_DEFAULT_PASS (the same variables the rabbitmq
+# image uses to create its user).
+RABBITMQ_BROKER_URL = os.environ.get("RABBITMQ_BROKER_URL", "localhost:5672")
+RABBITMQ_USER = os.environ.get("RABBITMQ_DEFAULT_USER", "")
+RABBITMQ_PASSWORD = os.environ.get("RABBITMQ_DEFAULT_PASS", "")
 
-CELERY_BROKER_URL = f'amqp://guest:guest@{RABBITMQ_BROKER_URL}//'
+CELERY_BROKER_URL = os.environ.get("CELERY_BROKER_URL") or (
+    f"amqp://{quote(RABBITMQ_USER, safe='')}:{quote(RABBITMQ_PASSWORD, safe='')}@{RABBITMQ_BROKER_URL}//"
+    if RABBITMQ_USER
+    else f"amqp://{RABBITMQ_BROKER_URL}//"
+)
 CELERY_ACCEPT_CONTENT = ["json"]
 CELERY_TASK_SERIALIZER = "json"
 CELERY_RESULT_SERIALIZER = "json"
@@ -343,13 +407,28 @@ CELERY_BEAT_SCHEDULE = {
 # ------------------------------------------------------------------------------
 
 SESSION_COOKIE_AGE = 86400  # 1 day
-REDIS_BROKER_URL = os.environ.get("REDIS_BROKER_URL", "0.0.0.0:6379")
+REDIS_BROKER_URL = os.environ.get("REDIS_BROKER_URL", "localhost:6379")
+REDIS_PASSWORD = os.environ.get("REDIS_PASSWORD", "")
+_REDIS_AUTH = f":{quote(REDIS_PASSWORD, safe='')}@" if REDIS_PASSWORD else ""
+
+# Cache (rate limiting, signed image URLs). Shared via Redis when it's configured,
+# so limits apply across every web process; in-process memory otherwise.
+if os.environ.get("REDIS_BROKER_URL"):
+    CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "LOCATION": f"redis://{_REDIS_AUTH}{REDIS_BROKER_URL}/1",
+        }
+    }
+else:
+    CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+    SILENCED_SYSTEM_CHECKS = ["django_ratelimit.W001"]
 
 CHANNEL_LAYERS = {
     'default': {
         'BACKEND': 'channels_redis.core.RedisChannelLayer',
         'CONFIG': {
-            "hosts": [(f"redis://{REDIS_BROKER_URL}/0")],  # Redis host and port (default is 6379)
+            "hosts": [f"redis://{_REDIS_AUTH}{REDIS_BROKER_URL}/0"],
         },
     },
 }
@@ -357,13 +436,25 @@ CHANNEL_LAYERS = {
 # reCaptcha
 # ------------------------------------------------------------------------------
 
-RECAPTCHA_PUBLIC_KEY = os.environ.get("RECAPTCHA_PUBLIC_KEY")
-RECAPTCHA_PRIVATE_KEY = os.environ.get("RECAPTCHA_PRIVATE_KEY")
+RECAPTCHA_PUBLIC_KEY = os.environ.get("RECAPTCHA_PUBLIC_KEY", "")
+RECAPTCHA_PRIVATE_KEY = os.environ.get("RECAPTCHA_PRIVATE_KEY", "")
 
 # Firebase Storage
 # ------------------------------------------------------------------------------
 
-FIREBASE_TOKEN = os.environ.get("FIREBASE_TOKEN")
+FIREBASE_CREDENTIALS_PATH = os.environ.get(
+    "FIREBASE_CREDENTIALS_PATH",
+    str(BASE_DIR / "apps" / "common" / "secrets" / "project-food-manager-firebase.json"),
+)
+FIREBASE_STORAGE_BUCKET = os.environ.get("FIREBASE_STORAGE_BUCKET", "project-food-manager.firebasestorage.app")
+
+# Websocket
+# ------------------------------------------------------------------------------
+
+WEBSOCKET_URL = os.environ.get("WEBSOCKET_URL", "")
+
+# API documentation (Swagger / ReDoc / Sphinx): public only when explicitly enabled.
+PUBLIC_API_DOCS = os.environ.get("PUBLIC_API_DOCS", "1" if DEBUG else "0") == "1"
 
 # Swagger
 # ------------------------------------------------------------------------------
@@ -371,9 +462,6 @@ FIREBASE_TOKEN = os.environ.get("FIREBASE_TOKEN")
 SWAGGER_USE_COMPAT_RENDERERS = False
 
 
-import warnings
-from marshmallow.warnings import RemovedInMarshmallow4Warning
-
-warnings.filterwarnings("ignore", category=DeprecationWarning)
-warnings.filterwarnings("ignore", category=RemovedInMarshmallow4Warning)
-warnings.filterwarnings("ignore", message='"db_table" has been deprecated', category=DeprecationWarning)
+# HSTS preload is an explicit opt-in (SECURE_HSTS_PRELOAD=1), not a deploy error.
+if not globals().get("SECURE_HSTS_PRELOAD"):
+    SILENCED_SYSTEM_CHECKS = [*globals().get("SILENCED_SYSTEM_CHECKS", []), "security.W021"]

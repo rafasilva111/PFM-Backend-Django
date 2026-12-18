@@ -1,6 +1,6 @@
 from apps.etl_app.etl.transform.recipe.continente.main import __transform_continente_recipes
 from apps.etl_app.models import ProcessType
-from apps.common.constants import COMPANY_CONTINENTE, COMPANY_PINGO_DOCE
+from apps.common.constants import COMPANY_CONTINENTE
 
 def _transform_recipes(logger, task, resume):
     """

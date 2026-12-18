@@ -1,19 +1,16 @@
 # === STANDARD LIBRARY IMPORTS ==================================================
 import os
+import shutil
 import logging
 import unicodedata
 import re
-from datetime import datetime
+import html
 from collections import deque
 import time
 
 # === THIRD-PARTY IMPORTS =======================================================
-import requests
-import firebase_admin
-from firebase_admin import credentials, initialize_app, storage
 from peewee import SqliteDatabase, OperationalError
 from selenium import webdriver
-from selenium.webdriver.support.wait import WebDriverWait
 from selenium.webdriver.firefox.service import Service
 from selenium.common.exceptions import WebDriverException
 
@@ -194,7 +191,8 @@ def start_db(task, models, path, database_proxy, reset=False, logger=None):
             'journal_mode': 'wal',
             'busy_timeout': 5000,
             'foreign_keys': 1,
-        }
+        },
+        check_same_thread=False
     )
     database_proxy.initialize(database)
 
@@ -342,10 +340,11 @@ def create_driver(debug_mode=False):
         - Browser preferences are set for reduced resource usage.
     """
     # === STEP 1: DETERMINE DRIVER PATH =========================================
-    driver_path = os.path.join(os.getcwd(), "bin/geckodriver") if debug_mode else "/app/bin/geckodriver"
+    # Installed in the worker image (DockerFiles/Dockerfile, target "worker").
+    driver_path = os.environ.get("GECKODRIVER_PATH") or shutil.which("geckodriver")
 
     # === STEP 2: CHECK DRIVER & FIREFOX EXISTENCE ==============================
-    if not os.path.exists(driver_path):
+    if not driver_path or not os.path.exists(driver_path):
         raise FileNotFoundError(f"Geckodriver not found at path: {driver_path}")
 
     if not os.path.exists("/usr/bin/firefox-esr"):
@@ -374,8 +373,11 @@ def create_driver(debug_mode=False):
     # === STEP 6: SET PAGE LOAD TIMEOUT ==========================================
     driver.set_page_load_timeout(PAGE_LOAD_TIMEOUT)
 
-    # === STEP 7: RETURN DRIVER ==================================================
-    return driver
+    # === STEP 7: REGISTER & RETURN DRIVER =======================================
+    # Registered per process so this task's browsers (and only these) are quit
+    # when the task ends or is revoked.
+    from apps.etl_app.drivers import register
+    return register(driver)
 
 def normalize_text(text):
     """
@@ -497,7 +499,9 @@ def tail_colored_log(filepath, offset=0, limit=50):
     # === STEP 4: COLORIZE & WRAP IN HTML ========================================
     html_lines = []
     for line in lines:
-        current_line = line.lstrip()
+        # Escape first: log lines contain scraped third-party text. Only the
+        # spans added below are HTML.
+        current_line = html.escape(line.lstrip())
         for pattern, replacement in PATTERNS:
             current_line = pattern.sub(replacement, current_line)
         html_lines.append(f'<div style="white-space: nowrap;">{current_line}</div>')
@@ -559,7 +563,7 @@ def check_if_task_stopped(task):
 
 def check_task_stopping_condition(task, stopping_offset):
     # Check if the stopping condition offset is reached
-    from apps.etl_app.models import Task, JobTriggerHistory
+    from apps.etl_app.models import JobTriggerHistory
     task.refresh_from_db()
     if stopping_offset and task.step > stopping_offset:
         task.owner_job.create_job_trigger_history(
@@ -567,6 +571,7 @@ def check_task_stopping_condition(task, stopping_offset):
             action=JobTriggerHistory.Action.REST,
         )
         return True
+    return False
     
 def print_header(logger, text):
     """

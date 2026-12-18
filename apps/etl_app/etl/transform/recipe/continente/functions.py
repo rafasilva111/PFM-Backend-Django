@@ -114,7 +114,7 @@ def normalize_quantity(logger, task, quantity_original: str):
         pattern = r'(\d+)(kg|g)'
         replacement = r'\1 \2'
         quantity_tempered = re.sub(pattern, replacement, quantity_tempered)
-    except Exception as e:
+    except Exception:
         task.increment_errors(
             logger = logger,
             message = f"Error while processing: {quantity_original}  (Ingredient)",
@@ -128,7 +128,7 @@ def normalize_quantity(logger, task, quantity_original: str):
         pattern = r'(\d+)c\.'
         replacement = r'\1 c.'
         quantity_tempered = re.sub(pattern, replacement, quantity_tempered)
-    except Exception as e:
+    except Exception:
         task.increment_errors(
             logger = logger,
             message = f"Error while processing: {quantity_original}  (Ingredient)",
@@ -142,7 +142,7 @@ def normalize_quantity(logger, task, quantity_original: str):
         pattern = r'(\d+)(ml|l|lt|L|dl|cl)'
         replacement = r'\1 \2'
         quantity_tempered = re.sub(pattern, replacement, quantity_tempered)
-    except Exception as e:
+    except Exception:
         task.increment_errors(
             logger = logger,
             message = f"Error while processing: {quantity_original}  (Ingredient)",
@@ -156,7 +156,7 @@ def normalize_quantity(logger, task, quantity_original: str):
         pattern = r'\bc\. (sopa|chá|café)\b'
         replacement = r'c. de \1'
         quantity_tempered = re.sub(pattern, replacement, quantity_tempered)
-    except Exception as e:
+    except Exception:
         task.increment_errors(
             logger = logger,
             message = f"Error while processing: {quantity_original}  (Ingredient)",
@@ -178,7 +178,7 @@ def normalize_quantity(logger, task, quantity_original: str):
             lower = match.group(1)
             value = match.group(2)
             quantity_tempered.replace(f"{lower} a ", "")
-    except Exception as e:
+    except Exception:
         task.increment_errors(
             logger = logger,
             message = f"Error while processing: {quantity_original}  (Ingredient)",
@@ -195,7 +195,7 @@ def normalize_quantity(logger, task, quantity_original: str):
             value = str(match.group(1))
             units = match.group(2)
             ingredient = match.group(3)
-    except Exception as e:
+    except Exception:
         task.increment_errors(
             logger = logger,
             message = f"Error while processing: {quantity_original}  (Ingredient)",
@@ -221,7 +221,7 @@ def normalize_quantity(logger, task, quantity_original: str):
             if quantity_tempered:
                 quantity_tempered += f" de {rest}"
 
-    except Exception as e:
+    except Exception:
         task.increment_errors(
             logger = logger,
             message = f"Error while processing: {quantity_original}  (Ingredient)",
@@ -243,7 +243,7 @@ def normalize_quantity(logger, task, quantity_original: str):
             total = num1 + num2
             quantity_tempered =  f"{total} {rest}"
 
-    except Exception as e:
+    except Exception:
         task.increment_errors(
             logger = logger,
             message = f"Error while processing: {quantity_original}  (Ingredient)",
@@ -269,7 +269,7 @@ def normalize_quantity(logger, task, quantity_original: str):
             value = match.group(2)
             units = "unid."
             ingredient = match.group(3)
-    except Exception as e:
+    except Exception:
         task.increment_errors(
             logger = logger,
             message = f"Error while processing: {quantity_original}  (Ingredient)",
@@ -317,7 +317,7 @@ def normalize_quantity(logger, task, quantity_original: str):
                 value = match.group(1).replace(",", ".")
                 units = "unid."
                 ingredient = match.group(2).strip()
-        except Exception as e:
+        except Exception:
             task.increment_errors(
                 logger = logger,
                 message = f"Error while processing: {quantity_original}  (Ingredient)",

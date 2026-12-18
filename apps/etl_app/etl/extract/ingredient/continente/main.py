@@ -1,7 +1,7 @@
 # === Imports ===
+from apps.etl_app.etl.common.http import http_get
 import concurrent.futures
 import random
-import requests
 import threading
 import time
 import traceback
@@ -9,7 +9,6 @@ from time import sleep
 from queue import Queue
 
 from bs4 import BeautifulSoup
-from django.utils import timezone
 
 from selenium.common.exceptions import TimeoutException, WebDriverException
 from selenium.webdriver.common.by import By
@@ -25,7 +24,6 @@ from apps.etl_app.constants import (
 )
 from apps.etl_app.functions import (
     create_driver,
-    normalize_text,
     start_db,
     print_header,
     print_sub_header,
@@ -287,7 +285,7 @@ def extract_ingredient_data(logger, task, driver, ingredient_link, sleep_time=DE
         
         try:
             with open(img_source, "wb") as f:
-                f.write(requests.get(image_source_link).content)
+                f.write(http_get(image_source_link).content)
         except Exception:
             task.increment_warnings(
                 logger=logger,
@@ -699,7 +697,7 @@ def extract_ingredients_links(logger, task):
                 .text.split(" ")[2]
             )
             logger.info(f"Category contains {max_ingredients_category} ingredients.")
-        except Exception as e:
+        except Exception:
             task.increment_warnings(
                 logger=logger,
                 message=f"Could not extract max ingredient count for category '{category}'.",

@@ -10,15 +10,11 @@
 from django.views.generic import TemplateView
 from django.utils.decorators import method_decorator
 from django.contrib.auth.decorators import login_required
-from django.views.generic import TemplateView
 import markdown
-from django.db.models import Q
-from django.utils.translation import gettext_lazy as _
-from django.shortcuts import redirect, get_object_or_404
-from django.utils.decorators import method_decorator
+from django.db.models import Count, Q
+from django.db.models.functions import ExtractMonth
+from django.utils import timezone
 from django.views.decorators.http import require_GET
-from django.core.exceptions import PermissionDenied
-from django.urls import reverse
 from django.http import JsonResponse
 
 ##
@@ -26,7 +22,7 @@ from django.http import JsonResponse
 #
 
 from web_project import TemplateLayout, TemplateHelper
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 ###
 #       App specific imports
@@ -37,7 +33,6 @@ from datetime import datetime, timedelta
 #   Models
 #
 
-from apps.user_app.models import User
 from apps.etl_app.models import Task, Job
 
 ##
@@ -49,7 +44,6 @@ from apps.etl_app.models import Task, Job
 #   Forms
 #
 
-from apps.common.forms import LoginForm, RegisterForm, ResetForm, SetPasswordForm
 
 
 ##
@@ -72,6 +66,17 @@ from apps.common.forms import LoginForm, RegisterForm, ResetForm, SetPasswordFor
 
 
 
+TASK_TYPE_LABELS = [
+    (Task.TaskType.EXTRACT, "Extract"),
+    (Task.TaskType.TRANSFORM, "Transform"),
+    (Task.TaskType.LOAD, "Load"),
+    (Task.TaskType.FULL_PROCESS, "Full Process"),
+    (Task.TaskType.TEST, "Test"),
+    (Task.TaskType.FAILURE, "Failure"),
+    (Task.TaskType.EMPTY, "Empty"),
+]
+
+
 @method_decorator(login_required, name="dispatch")
 class DashboardsView(TemplateView):
     template_name = "dashboard_analytics.html" 
@@ -80,38 +85,39 @@ class DashboardsView(TemplateView):
         context = TemplateLayout.init(self, super().get_context_data(**kwargs))
         context["user"] = self.request.user
 
-        context["tasks_count_in_this_month"] = Task.objects.filter(created_at__month=datetime.now().month).count()
-        context["jobs_count_in_this_month"] = Job.objects.filter(created_at__month=datetime.now().month).count()
-        
-        homologous_date = datetime.now() - timedelta(days=365)
-        task_count_one_year_ago = Task.objects.filter(Q(created_at__month = homologous_date.month) & Q(created_at__year=homologous_date.year)).count() 
-        task_count_one_year_ago = task_count_one_year_ago if task_count_one_year_ago > 0 else 1
-        jobs_count_one_year_ago = Job.objects.filter(Q(created_at__month =homologous_date.month) & Q(created_at__year=homologous_date.year)).count()
-        jobs_count_one_year_ago = jobs_count_one_year_ago if jobs_count_one_year_ago > 0 else 1
+        now = timezone.localtime()
+        this_month = Q(created_at__year=now.year, created_at__month=now.month)
+        same_month_last_year = Q(created_at__year=now.year - 1, created_at__month=now.month)
 
-        context["tasks_count_growth"] = context["tasks_count_in_this_month"] / task_count_one_year_ago * 100
-        context["jobs_count_growth"] = context["jobs_count_in_this_month"] / jobs_count_one_year_ago * 100
-        
+        # One query per model for the totals and monthly comparisons
+        task_stats = Task.objects.aggregate(
+            total=Count('id'),
+            this_month=Count('id', filter=this_month),
+            last_year=Count('id', filter=same_month_last_year),
+        )
+        job_stats = Job.objects.aggregate(
+            total=Count('id'),
+            this_month=Count('id', filter=this_month),
+            last_year=Count('id', filter=same_month_last_year),
+        )
+
+        context["tasks_count_in_this_month"] = task_stats["this_month"]
+        context["jobs_count_in_this_month"] = job_stats["this_month"]
+        context["tasks_count_growth"] = task_stats["this_month"] / max(task_stats["last_year"], 1) * 100
+        context["jobs_count_growth"] = job_stats["this_month"] / max(job_stats["last_year"], 1) * 100
+
         #   Tasks Statistics
-        
-        context["tasks_count"] = Task.objects.all().count()
-        context["jobs_count"] = Job.objects.all().count()
-        
+        context["tasks_count"] = task_stats["total"]
+        context["jobs_count"] = job_stats["total"]
+
+        counts_by_type = dict(Task.objects.values_list('type').annotate(c=Count('id')).order_by())
         task_counts = [
-            (Task.objects.filter(type=Task.TaskType.EXTRACT).count(), "Extract Tasks"),
-            (Task.objects.filter(type=Task.TaskType.TRANSFORM).count(), "Transform Tasks"),
-            (Task.objects.filter(type=Task.TaskType.LOAD).count(), "Large Tasks"),
-            (Task.objects.filter(type=Task.TaskType.FULL_PROCESS).count(), "Full Process Tasks"),
-            (Task.objects.filter(type=Task.TaskType.TEST).count(), "Test Tasks"),
-            (Task.objects.filter(type=Task.TaskType.FAILURE).count(), "Failure Tasks"),
-            (Task.objects.filter(type=Task.TaskType.EMPTY).count(), "Empty Tasks"),
+            (counts_by_type.get(task_type, 0), f"{label} Tasks")
+            for task_type, label in TASK_TYPE_LABELS
         ]
-
-        # Sort the task counts by the count in descending order
         task_counts.sort(key=lambda x: x[0], reverse=True)
-
         context["task_counts_statistics"] = task_counts
-        
+
         # Lastest Activities
         latest_tasks = list(Task.objects.all().order_by("-created_at",)[:10])
         latest_jobs = list(Job.objects.all().order_by("-created_at")[:10])
@@ -132,6 +138,10 @@ class Custom403View(TemplateView):
     template_name = "common/page_error.html"
     status_code = 403
 
+    def dispatch(self, request, *args, **kwargs):
+        # Error handlers must answer every method (a 403 on a POST is still a 403).
+        return self.get(request, *args, **kwargs)
+
     def get(self, request, *args, **kwargs):
         context = TemplateLayout.init(self, super().get_context_data(**kwargs))
         context.update({
@@ -146,6 +156,10 @@ class Custom403View(TemplateView):
 class Custom500View(TemplateView):
     template_name = "common/page_error.html"
     status_code = 500 
+
+    def dispatch(self, request, *args, **kwargs):
+        # Error handlers must answer every method (a 403 on a POST is still a 403).
+        return self.get(request, *args, **kwargs)
 
     def __init__(self, **kwargs):
         self.status_code = kwargs.pop('status_code', self.status_code)
@@ -213,14 +227,19 @@ def total_task_report_chart_data(request):
                         "name": "current_year",
                         "data": [list of task counts for each month of the current year]
     """
-    current_year =  datetime.now().year
-    five_years_ago = datetime.now().year - 5
-    
-    available_years = list(
-        Task.objects.filter(created_at__year__gte=five_years_ago)
-        .dates('created_at', 'year')
-        .distinct()
-        .values_list('created_at__year', flat=True)
+    current_year = timezone.localdate().year
+    five_years_ago = current_year - 5
+
+    available_years = sorted(
+        {d.year for d in Task.objects.filter(created_at__year__gte=five_years_ago).dates('created_at', 'year')}
+    )
+
+    per_month = dict(
+        Task.objects.filter(created_at__year=current_year)
+        .annotate(month=ExtractMonth('created_at'))
+        .values_list('month')
+        .annotate(c=Count('id'))
+        .order_by()
     )
 
     data = {
@@ -228,40 +247,41 @@ def total_task_report_chart_data(request):
         "datasets": [
             {
                 "name": str(current_year),
-                "data": [
-                    Task.objects.filter(created_at__year=current_year, created_at__month=month).count()
-                    for month in range(1, 13)
-                ],
+                "data": [per_month.get(month, 0) for month in range(1, 13)],
             }
         ]
     }
-    return JsonResponse(data, safe=False)
+    return JsonResponse(data)
 
 
 @login_required
-@require_GET 
+@require_GET
 def total_task_chart_data(request):
-    
-    one_week_ago = datetime.now() - timedelta(days=7)
-    two_weeks_ago = datetime.now() - timedelta(days=14)
-    task_count_last_week = Task.objects.filter(created_at__gte=two_weeks_ago, created_at__lt=one_week_ago).count()
-    task_count_last_week = task_count_last_week if task_count_last_week > 0 else 1
-    task_current_week = Task.objects.filter(created_at__gte=one_week_ago)
-    task_count_current_week = Task.objects.filter(created_at__gte=one_week_ago).count()
-    
+    now = timezone.now()
+    one_week_ago = now - timedelta(days=7)
+    two_weeks_ago = now - timedelta(days=14)
+
+    last_week = Task.objects.filter(created_at__gte=two_weeks_ago, created_at__lt=one_week_ago).count()
+    current_by_type = dict(
+        Task.objects.filter(created_at__gte=one_week_ago).values_list('type').annotate(c=Count('id')).order_by()
+    )
+    current_total = sum(current_by_type.values())
+
     data = {
-        "series": [
-            task_current_week.filter(type=Task.TaskType.EXTRACT).count(),
-            task_current_week.filter(type=Task.TaskType.TRANSFORM).count(),
-            task_current_week.filter(type=Task.TaskType.LOAD).count(),
-            task_current_week.filter(type=Task.TaskType.FULL_PROCESS).count(),
-            task_current_week.filter(type=Task.TaskType.TEST).count(),
-            task_current_week.filter(type=Task.TaskType.FAILURE).count(),
-            task_current_week.filter(type=Task.TaskType.EMPTY).count()
-            ],  # Example data, replace with actual data
-        "total": task_current_week.count(),
-        "growth": task_count_current_week / task_count_last_week * 100
-        
-           
+        "series": [current_by_type.get(task_type, 0) for task_type, _label in TASK_TYPE_LABELS],
+        "total": current_total,
+        "growth": current_total / max(last_week, 1) * 100,
     }
     return JsonResponse(data)
+
+
+@require_GET
+def health(request):
+    """Liveness/readiness probe for Docker and load balancers: checks the database."""
+    from django.db import connection
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+    except Exception:
+        return JsonResponse({"status": "unavailable"}, status=503)
+    return JsonResponse({"status": "ok"})

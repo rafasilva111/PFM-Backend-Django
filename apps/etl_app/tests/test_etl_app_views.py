@@ -8,15 +8,11 @@
 #   Default
 #
 
-from django.test import TestCase
 from django.urls import reverse
-from django.utils import timezone
-from django.test import RequestFactory
 ##
 #   Extras
 #
 
-import inspect
 
 
 ###
@@ -27,9 +23,6 @@ import inspect
 ##
 #   Models
 #
-
-from apps.user_app.models import User
-from apps.etl_app.models import Task
 from apps.common.tests.models import _BaseViewTestCase
 
 
@@ -61,7 +54,6 @@ from apps.common.tests.functions import print_prologue
 #   
 ##
 
-from apps.etl_app.views import TaskTableView
 
 class TaskTableViewTestCase(_BaseViewTestCase):
     
@@ -149,7 +141,7 @@ class TaskTableViewTestCase(_BaseViewTestCase):
     
     def test_pagination(self):
         """Test that pagination returns the correct page of results."""
-        
+        from apps.etl_app.models import Task
         print_prologue()
         
         # Log in as the normal user

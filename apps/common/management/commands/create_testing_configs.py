@@ -40,7 +40,7 @@ class Command(BaseCommand):
         )
         
         self.stdout.write(self.style.SUCCESS('Creating a test Audit Log...'))
-        test_audit_log = RecipeAuditLog.objects.get_or_create(
+        RecipeAuditLog.objects.get_or_create(
             recipe=test_recipe,
             task=test_task,
             description="This is a test audit log.",
@@ -50,7 +50,7 @@ class Command(BaseCommand):
             
         
         self.stdout.write(self.style.SUCCESS('Creating a test Recipe Report...'))
-        recipe_report = RecipeReport.objects.get_or_create(
+        RecipeReport.objects.get_or_create(
             title="Test Recipe Report",
             message="This is a test recipe report.",
             recipe=test_recipe,

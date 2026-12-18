@@ -1,4 +1,3 @@
-from django.utils import timezone
 from apps.etl_app.etl.transform.recipe.functions import  start_recipe_transform_db,start_recipe_extract_db
 from apps.etl_app.etl.extract.recipe.pingo_doce.models import Recipe as Recipe_PingoDoce, RecipeSchema
 from apps.etl_app.etl.transform.recipe.functions import json_to_recipe_model,normalize_quantity,verify_data_integrity,remove_non_numeric
@@ -83,11 +82,11 @@ def __transform_pingo_doce_recipes(logger,task):
     logger.info("")
     
     # Start the recipe transform database
-    transform_recipes_db = start_recipe_transform_db(logger,task)
+    start_recipe_transform_db(logger,task)
     logger.info("")
     
     # Start the recipe extract database
-    extract_recipes_db = start_recipe_extract_db(logger,task)
+    start_recipe_extract_db(logger,task)
     logger.info("")
     
     # Transform elements
@@ -100,11 +99,9 @@ def __transform_pingo_doce_recipes(logger,task):
 
 
     # Finish task
-    task.finished_at = timezone.now()
-    task.status = task.Status.FINISHED
-    task.save()
+    task.finish()
     
     # Log the completion of the extraction process
-    logger.info(f"Done...")
+    logger.info("Done...")
     logger.info("")
 

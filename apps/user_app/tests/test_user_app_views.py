@@ -7,18 +7,12 @@
 #   Default
 #
 
-from django.test import TestCase
 from django.urls import reverse
-from django.utils import timezone
-from django.contrib.auth.models import Group, Permission
-from django.test import override_settings
-import unittest
 
 ##
 #   Extras
 #
 
-import inspect
 
 
 ###
@@ -30,7 +24,7 @@ import inspect
 #   Models
 #
 
-from apps.user_app.models import User, Invitation, Company
+
 
 
 ##
@@ -68,7 +62,7 @@ class InvidationTestCase(_BaseViewTestCase):
         
     def setUp(self):
         super().setUp()
-
+        from apps.user_app.models import User, Invitation
         # Create a test invitation
         self.test_invitation = Invitation.objects.create(
             invited="invite@test.com",
@@ -235,6 +229,7 @@ class UserTableViewTest(_BaseViewTestCase):
 class UserDetailViewTest(_BaseViewTestCase):
     
     def setUp(self):
+        from apps.user_app.models import User
         super().setUp()
         user = User.objects.get(
             email=f"{TESTING_ACCOUNT_C}@{TESTING_ACCOUNT_C}.pt")

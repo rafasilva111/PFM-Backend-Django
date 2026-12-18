@@ -1,13 +1,11 @@
+from apps.etl_app.etl.common.serialization import dumps_blob
+from apps.etl_app.etl.common.http import http_get
 import json
-import pickle
-from django.utils import timezone
-import requests
 import unidecode as unidecode
 from bs4 import BeautifulSoup
 from peewee import fn
-from os import path
 #from apps.etl_app.models import bcolors
-from apps.etl_app.constants import PINGO_DOCE_IMAGES_FOLDER,DEFAULT_RECIPE_DIR
+from apps.etl_app.constants import DEFAULT_RECIPE_DIR
 from apps.etl_app.etl.extract.recipe.pingo_doce.functions import start_recipe_extract_db
 from apps.etl_app.etl.extract.recipe.pingo_doce.models import Tag, Recipe, NutritionInformation, \
     Ingredient, Recipe_links, IngredientQuantity
@@ -27,7 +25,7 @@ def persist_recipes_links(link, page, base_search_link, image_link):
 
 
 def extract_data_from_link(logger,recipe_link,images_bucket):
-    base_response = requests.get(recipe_link)
+    base_response = http_get(recipe_link)
     html = BeautifulSoup(base_response.content, 'html.parser')
     title = html.find("title").text.split("|")[0].strip()
     company = COMPANY_NAME
@@ -64,7 +62,7 @@ def extract_data_from_link(logger,recipe_link,images_bucket):
     try:
         tabela_nutricional = [a.text.strip() for a in
                               html.find('table', class_="table js-nutritional-table").find_all('tr')]
-    except Exception as e:
+    except Exception:
         tabela_nutricional = None
         logger.info("No nutritional table")
 
@@ -96,7 +94,7 @@ def extract_data_from_link(logger,recipe_link,images_bucket):
     image_source_link = Recipe_links.get(Recipe_links.link == recipe_link).image_link
 
     if image_source_link:
-        response = requests.get(image_source_link)
+        response = http_get(image_source_link)
         
         if response.status_code == 200:
             img_content = response.content
@@ -117,7 +115,7 @@ def extract_data_from_link(logger,recipe_link,images_bucket):
         })
         
         image_source_link = img_tag['src']
-        img_content = requests.get(image_source_link).content
+        img_content = http_get(image_source_link).content
     
     
     
@@ -166,7 +164,7 @@ def extract_data_from_link(logger,recipe_link,images_bucket):
         preparation.append({"step": counter,"section": section, "description": value})
         counter += 1
 
-    recipe_db.preparation = pickle.dumps(preparation)
+    recipe_db.preparation = dumps_blob(preparation)
 
     # nutritional_information
 
@@ -336,7 +334,7 @@ def pull_recipes(logger,task):
 
 
 def check_if_all_recipes_links_on_db(logger):
-    base_response = requests.get(PINGO_DOCE_SEARCH_ALL_URL + str(1))
+    base_response = http_get(PINGO_DOCE_SEARCH_ALL_URL + str(1))
     site_json = json.loads(base_response.content)
     nr_results_site = int(site_json['data']['total'])
     nr_results_db =  Recipe_links.select(fn.COUNT(Recipe_links.id)).scalar()
@@ -374,7 +372,7 @@ def pull_recipe_links(logger,task):
         ##falta melhorar isto verificar que as paginas não ficaram a meio
         ##sinceramente não é necessario mas ficava com a logica certinha
         page_number = int(Recipe_links.select().order_by(Recipe_links.id.desc()).get().page) + 1
-    except Exception as e:
+    except Exception:
         page_number = 1
 
     logger.info("")
@@ -382,7 +380,7 @@ def pull_recipe_links(logger,task):
 
         logger.info(f"Added {page_number * 24} recipe links from page {page_number}")
         base_search_link = PINGO_DOCE_SEARCH_ALL_URL + str(page_number)
-        base_response = requests.get(base_search_link)
+        base_response = http_get(base_search_link)
         site_json = json.loads(base_response.content)
 
         if not nr_results:
@@ -434,10 +432,8 @@ def __extract_pingo_doce(logger, task):
     logger.info("")
 
     # Finish task
-    task.finished_at = timezone.now()
-    task.status = task.Status.FINISHED
-    task.save()
+    task.finish()
     
     # Log the completion of the extraction process
-    logger.info(f"Done...")
+    logger.info("Done...")
     logger.info("")

@@ -1,8 +1,4 @@
 
-import os
-import platform
-import tarfile
-import requests
 from django.core.management.base import BaseCommand
 from django.core.mail import send_mail
 

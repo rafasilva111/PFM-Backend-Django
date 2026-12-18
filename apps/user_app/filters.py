@@ -8,7 +8,7 @@
 #
 
 from django import forms
-from django_filters import FilterSet, DateRangeFilter, BooleanFilter,ChoiceFilter,ModelChoiceFilter
+from django_filters import FilterSet, ChoiceFilter,ModelChoiceFilter
 from django.contrib.auth.models import Group
 
 ###
@@ -22,7 +22,6 @@ from django.contrib.auth.models import Group
 
 from apps.user_app.models import User, Invitation, Company
 from apps.user_app.models import ProcessType
-from django_filters import MultipleChoiceFilter
 
 
 

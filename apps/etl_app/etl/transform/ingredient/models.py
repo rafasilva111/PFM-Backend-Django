@@ -1,5 +1,5 @@
 from peewee import *
-from playhouse.postgres_ext import PostgresqlExtDatabase, JSONField
+from playhouse.postgres_ext import JSONField
 
 
 

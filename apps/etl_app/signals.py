@@ -3,9 +3,8 @@
 ##
 
 ## Django Signals
-from django.db.models.signals import post_delete, post_save
+from django.db.models.signals import post_delete
 from django.dispatch import receiver
-from django.utils import timezone
 
 ## Celery Signals
 from celery.signals import task_failure
@@ -59,9 +58,7 @@ def task_failure_handler(sender=None, task_id=None, exception=None, args=None, k
         except Task.DoesNotExist:
             logger.error(f'Task with celery_task_id {task_id} does not exist in the database.')
             return
-        task.finished_at = timezone.now()
-        task.status = Task.Status.FAILED
-        task.save()
+        task.fail()
         
         job_logger, log_info_path = configure_task_logging(task)
         job_logger.error(f'Task {task_id} failed', exc_info=(type(exception), exception, traceback))
@@ -82,8 +79,6 @@ from channels.layers import get_channel_layer
 
 
 from celery.signals import task_success
-from asgiref.sync import async_to_sync
-from channels.layers import get_channel_layer
 
 # Celery task success signal handler
 @task_success.connect

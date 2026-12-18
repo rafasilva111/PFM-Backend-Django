@@ -1,6 +1,5 @@
 from datetime import timedelta
 from django.utils import timezone
-from pytz import utc
 from datetime import datetime
 
 import logging
@@ -39,16 +38,3 @@ def parse_date(date_str):
 
     return datetime.fromisoformat(date_str)
 
-
-def build_paginated_url(request, page_number):
-    """
-    Helper function to build a URL with an updated 'page' query parameter.
-    """
-    path = request.path  # Get the path part of the URL
-    query_params = request.GET.copy()  # Get a mutable copy of the current query parameters
-
-    # Update the 'page' parameter in query_params
-    query_params['page'] = page_number
-
-    # Construct the new URL with updated query parameters
-    return f"{path}?{query_params.urlencode()}"

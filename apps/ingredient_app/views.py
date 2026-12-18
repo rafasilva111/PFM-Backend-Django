@@ -13,23 +13,18 @@ from web_project import TemplateLayout
 #   Django
 #
 
-from django.shortcuts import render,redirect,get_object_or_404
+from django.shortcuts import redirect,get_object_or_404
 from django.utils.decorators import method_decorator
 from django.contrib.auth.decorators import login_required
-from django.views.decorators.http import require_GET
-from django.views import View
-from django.urls import reverse
+from django.views.decorators.http import require_POST
 from django.core.paginator import Paginator
 from django.views.generic import TemplateView
 from django.contrib.auth.mixins import PermissionRequiredMixin
-from django.contrib import messages
-from web_project import TemplateLayout
 
 from apps.user_app.models import User
 from django.contrib.auth.decorators import permission_required
-from firebase_admin import  storage
+from apps.common.functions import get_bucket
 
-from os import path
 
 from apps.ingredient_app.models import Ingredient
 from apps.ingredient_app.filters import IngredientFilter
@@ -85,12 +80,6 @@ class IngredientTableView(PermissionRequiredMixin, TemplateView):
                 "filter": filter,
                 "total_count": paginator.count,
                 "page_obj": page_obj,
-                "can_view_ingredient": self.request.user.has_perm(
-                    "ingredient_app.can_view_ingredient"
-                ),
-                "can_delete_ingredient": self.request.user.has_perm(
-                    "ingredient_app.can_delete_ingredient"
-                ),
             }
         )
         
@@ -117,7 +106,7 @@ class IngredientDetailView(PermissionRequiredMixin, TemplateView):
 
         ## Reference to the image file in Firebase Storage
         if instance.image:
-            bucket = storage.bucket()
+            bucket = get_bucket()
             blob = bucket.blob(instance.image)
             
             # Get the download URL
@@ -133,7 +122,7 @@ class IngredientDetailView(PermissionRequiredMixin, TemplateView):
         return context
 
 @login_required
-@require_GET
+@require_POST
 @permission_required("ingredient_app.can_delete_ingredient",raise_exception=True)
 def ingredient_delete(request, id):
     

@@ -13,7 +13,6 @@ import json
 ##
 from django import forms
 from django.db.models import Q
-from django.core.exceptions import ValidationError
 from django_celery_beat.models import CrontabSchedule, PeriodicTask
 from django.db import transaction
 
@@ -34,7 +33,7 @@ from django.db import transaction
 ##
 #   Models
 from apps.etl_app.models import Task, Job, default_properties, ContentType, TimeCondition, ThresholdCondition
-from apps.user_app.models import User, Company
+from apps.user_app.models import Company
 
 
 # Predefined options for cron fields

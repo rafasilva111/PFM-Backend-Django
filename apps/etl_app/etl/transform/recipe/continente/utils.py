@@ -1,6 +1,5 @@
 
 import re
-from apps.etl_app.constants import Measures
 
 def remove_special_characters(quantity_original: str):
     

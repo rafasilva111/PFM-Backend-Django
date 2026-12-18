@@ -1,147 +1,153 @@
-services:
-  rabbitmq:
-    image: rabbitmq:3-management
-    container_name: rabbitmq
-    networks:
-      - develop-net
-    ports:
-      - "5672:5672"
-      - "15672:15672"
-    environment:
-      - TZ=Europe/Lisbon
-    restart: always
+# Production stack. Only nginx publishes ports; everything else is reachable
+# only on the internal network.
+#
+#   docker compose up -d --build                                          # production
+#   docker compose -f docker-compose.yaml -f docker-compose.dev.yaml up   # local development
+#
+# Every service reads .env (see .env.example).
 
+x-app: &app
+  build:
+    context: .
+    dockerfile: DockerFiles/Dockerfile
+    target: worker
+  image: goodbites-worker
+  env_file: .env
+  environment:
+    TZ: Europe/Lisbon
+  networks: [backend]
+  restart: unless-stopped
+  volumes: &app-volumes
+    - etl_logs:/app/apps/etl_app/logs
+    - etl_extract_ingredient_dbs:/app/apps/etl_app/etl/extract/ingredient/continente/dbs
+    - etl_extract_recipe_dbs:/app/apps/etl_app/etl/extract/recipe/continente/dbs
+    - etl_transform_recipe_dbs:/app/apps/etl_app/etl/transform/recipe/continente/dbs
+    - etl_transform_ingredient_dbs:/app/apps/etl_app/etl/transform/ingredient/continente/dbs
+    - ./apps/common/secrets:/app/apps/common/secrets:ro
+
+x-depends: &app-depends
   postgresql:
-    image: postgres:13
-    container_name: postgres
-    env_file:
-      - .env
-    networks:
-      - develop-net
-    ports:
-      - "5432:5432"
+    condition: service_healthy
+  rabbitmq:
+    condition: service_healthy
+  redis:
+    condition: service_healthy
+  migrate:
+    condition: service_completed_successfully
+
+services:
+  postgresql:
+    # Kept on major 13 so the existing data volume still starts. Upgrading to
+    # 17 needs a dump/restore (pg_dumpall, new volume, restore): see README.
+    image: postgres:13.22-bookworm
+    env_file: .env
     environment:
-      - TZ=Europe/Lisbon
+      TZ: Europe/Lisbon
+    networks: [backend]
     volumes:
       - postgres_data:/var/lib/postgresql/data
-    restart: always
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  rabbitmq:
+    image: rabbitmq:4.1-management
+    env_file: .env   # RABBITMQ_DEFAULT_USER / RABBITMQ_DEFAULT_PASS create the user
+    environment:
+      TZ: Europe/Lisbon
+    networks: [backend]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 10s
+      retries: 10
+    restart: unless-stopped
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["sh", "-c", "exec redis-server --requirepass \"$${REDIS_PASSWORD:?set REDIS_PASSWORD in .env}\""]
+    env_file: .env
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$${REDIS_PASSWORD}\" redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  # One-shot: apply migrations, refresh static files and permission groups, then exit.
+  migrate:
+    <<: *app
+    build:
+      context: .
+      dockerfile: DockerFiles/Dockerfile
+      target: web
+    image: goodbites-web
+    command: ["sh", "-c", "python manage.py migrate --noinput && python manage.py collectstatic --noinput && python manage.py create_groups"]
+    volumes:
+      - static:/app/staticfiles
+      - ./apps/common/secrets:/app/apps/common/secrets:ro
+    depends_on:
+      postgresql:
+        condition: service_healthy
+    restart: "no"
 
   django:
+    <<: *app
     build:
       context: .
-      dockerfile: ./DockerFiles/Dockerfile-Django
-    container_name: django
-    env_file:
-      - .env
-    depends_on:
-      - rabbitmq
-      - postgresql
-    networks:
-      - develop-net
-    command: python manage.py runserver 0.0.0.0:8000
-    ports:
-      - "8000:8000"
-    environment:
-      - TZ=Europe/Lisbon
-    volumes:
-      - .:/app
-    working_dir: /app
-    restart: always
+      dockerfile: DockerFiles/Dockerfile
+      target: web
+    image: goodbites-web
+    depends_on: *app-depends
 
   celery-worker:
-    build:
-      context: .
-      dockerfile: ./DockerFiles/Dockerfile-Celery-Worker
-    container_name: celery-worker
-    env_file:
-      - .env
-    depends_on:
-      - rabbitmq
-      - postgresql
-    command: celery -A config.celery worker --loglevel=INFO --concurrency=4
-    networks:
-      - develop-net
-    volumes:
-      - .:/app
-    working_dir: /app
-    environment:
-      - TZ=Europe/Lisbon
-    restart: always
-
-  flower:
-    build:
-      context: .
-      dockerfile: ./DockerFiles/Dockerfile
-    environment:
-      - TZ=Europe/Lisbon
-    container_name: flower
-    depends_on:
-      - rabbitmq
-      - celery-worker
-    command: celery -A config.celery flower
-    volumes:
-      - .:/app
-    working_dir: /app
-    networks:
-      - develop-net
-    ports:
-      - "5555:5555"
-    restart: always
+    <<: *app
+    depends_on: *app-depends
 
   celery-beat:
-    build:
-      context: .
-      dockerfile: ./DockerFiles/Dockerfile
-    environment:
-      - TZ=Europe/Lisbon
-    container_name: celery-beat
-    depends_on:
-      - rabbitmq
-      - celery-worker
-    command: celery -A config.celery beat --loglevel=info --scheduler django_celery_beat.schedulers:DatabaseScheduler
-    volumes:
-      - .:/app
-    working_dir: /app
-    networks:
-      - develop-net
-    restart: always
+    <<: *app
+    command: ["celery", "-A", "config.celery", "beat", "--loglevel=INFO", "--scheduler", "django_celery_beat.schedulers:DatabaseScheduler"]
+    depends_on: *app-depends
+
+  flower:
+    <<: *app
+    # FLOWER_BASIC_AUTH (user:password) is required; Flower is not published,
+    # reach it with an SSH tunnel or the dev override.
+    command: ["sh", "-c", "exec celery -A config.celery flower --basic-auth=\"$${FLOWER_BASIC_AUTH:?set FLOWER_BASIC_AUTH in .env}\""]
+    depends_on: *app-depends
 
   nginx:
-    image: nginx:latest
-    container_name: nginx
+    image: nginx:1.27-alpine
     depends_on:
-      - django
-    networks:
-      - develop-net
+      django:
+        condition: service_healthy
+    networks: [backend]
     ports:
       - "80:80"
       - "443:443"
     environment:
-      - TZ=Europe/Lisbon
+      TZ: Europe/Lisbon
     volumes:
-      - ./staticfiles:/app/staticfiles
-      - ./nginx/nginx.conf:/etc/nginx/nginx.conf
+      - static:/app/staticfiles:ro
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./nginx/logs:/var/log/nginx
-      - ./nginx/ssl-secrets/ssl_domain_chain.crt:/etc/ssl/certs/ssl_domain_chain.crt
-      - ./nginx/ssl-secrets/ssl_domain.key:/etc/ssl/private/ssl_domain.key
-    restart: always
-
-  redis:
-    image: redis:5.0
-    container_name: redis
-    networks:
-      - develop-net
-    ports:
-      - "6379:6379"
-    environment:
-      - TZ=Europe/Lisbon
-    restart: always
+      - ./nginx/ssl-secrets/ssl_domain_chain.crt:/etc/ssl/certs/ssl_domain_chain.crt:ro
+      - ./nginx/ssl-secrets/ssl_domain.key:/etc/ssl/private/ssl_domain.key:ro
+    restart: unless-stopped
 
 volumes:
-  app-data:
   postgres_data:
+  static:
+  etl_logs:
+  etl_extract_ingredient_dbs:
+  etl_extract_recipe_dbs:
+  etl_transform_recipe_dbs:
+  etl_transform_ingredient_dbs:
 
 networks:
-  develop-net:
-    name: pfm-develop-net
-    driver: bridge
+  backend:
+    name: pfm-backend-net

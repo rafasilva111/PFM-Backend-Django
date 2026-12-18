@@ -9,7 +9,9 @@ class EtlAppConfig(AppConfig):
     def ready(self):
         
         # Import task Signals
-        from apps.etl_app.signals import post_delete_task_handler, task_success_handler
+        from apps.etl_app.signals import post_delete_task_handler, task_success_handler  # noqa: F401
+        # Worker-process signal handlers (quit this process's browsers on SIGTERM)
+        import apps.etl_app.worker_signals  # noqa: F401
 
         # create etl logs base dir
         

@@ -1,7 +1,6 @@
 from django.core.management.base import BaseCommand
 
 from apps.etl_app.models import Task
-from apps.etl_app.tasks import _init_job
 
 class Command(BaseCommand):
     help = 'Starts an existing job by it\'s ID'

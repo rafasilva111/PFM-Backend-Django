@@ -3,7 +3,6 @@ from datetime import datetime
 from peewee import  Model, CharField, BooleanField, ForeignKeyField, FloatField, \
     DateTimeField, ManyToManyField,DatabaseProxy
 
-from apps.etl_app.constants import main_db
 
 
 database_proxy = DatabaseProxy()
@@ -66,8 +65,8 @@ class Recipe(BaseModel):
     is_valid = BooleanField(default=True)
 
     company = CharField(null=False)
-    created_date = DateTimeField(default=datetime.now(), null=False)
-    updated_date = DateTimeField(default=datetime.now(), null=False)
+    created_date = DateTimeField(default=datetime.now, null=False)
+    updated_date = DateTimeField(default=datetime.now, null=False)
 
 
 class Preparation(BaseModel):
@@ -101,9 +100,8 @@ class IngredientQuantity(BaseModel):
         db_table = 'ingredient_quantity'
 
 
-from marshmallow import Schema, fields, EXCLUDE, pre_dump
+from marshmallow import Schema, fields, EXCLUDE
 from datetime import datetime
-import pickle
 
 # Assuming NutritionInformationSchema is defined somewhere
 # from yourmodule import NutritionInformationSchema

@@ -1,91 +1,97 @@
 ###
-#       Default imports
+#       General imports
 ##
 
-
-##
-#   Default
-#
-
-from datetime import datetime, timedelta
-from django.utils import timezone
-import json
+from django.db.models import Avg, Count, Q
 from django.db.models.functions import Random
-from django.db.models import Count, Avg, OuterRef, Subquery
-from django.db.models import Q
+from django.shortcuts import get_object_or_404
 
-##
-#   Django Rest Framework
-#
-
-from rest_framework import status, generics
+from rest_framework import status
 from rest_framework.permissions import IsAuthenticated
-from rest_framework.views import APIView
 from rest_framework.response import Response
-
-
-
-
-##
-#   Api Swagger
-#
+from rest_framework.views import APIView
 
 from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
-
-
-
-##
-#   Extras
-#
-
-from django.core.paginator import Paginator
-
-
-
 
 ###
 #       App specific imports
 ##
 
-
-##
-#   Models
-#
-
 from apps.recipe_app.models import Recipe, RecipeReport, Comment, RecipeRating
-from apps.user_app.models import User
-
-##
-#   Serializers
-#
-
-from apps.recipe_app.serializers import RecipeSerializer,RecipeReportSerializer,RecipeReportPatchSerializer,RecipePatchSerializer,CommentSerializer,CommentPatchSerializer,\
-    RecipeBackgroundSerializer,SimpleRecipeSerializer, RecipeRatingSerializer
-from apps.api.serializers import SuccessResponseSerializer,ErrorResponseSerializer,ListResponseSerializer
-
-
-##
-#   Functions
-#
-
-
-##
-#   Contants
-#
-
-
-from apps.recipe_app.constants import RecipeSortingTypes,RecipesBackgroundType
+from apps.user_app.models import User, Follow
+from apps.recipe_app.serializers import (
+    RecipeSerializer, RecipeReportSerializer, RecipeReportPatchSerializer, CommentSerializer,
+    CommentPatchSerializer, RecipeBackgroundSerializer, SimpleRecipeSerializer, RecipeRatingSerializer,
+)
+from apps.api.serializers import ErrorResponseSerializer, ListResponseSerializer
 from apps.api.constants import ERROR_TYPES
+from apps.api.exceptions import error_response
+from apps.api.pagination import paginated_response
+from apps.recipe_app.constants import RecipeSortingTypes
 from apps.common.constants import MAX_USER_NORMAL_SAVED_RECIPES, MAX_USER_PREMIUM_SAVED_RECIPES
 
 
+PAGINATION_PARAMETERS = [
+    openapi.Parameter('page', openapi.IN_QUERY, description="Page number (default 1).", type=openapi.TYPE_INTEGER),
+    openapi.Parameter('page_size', openapi.IN_QUERY, description="Items per page (default 5, max 50).", type=openapi.TYPE_INTEGER),
+]
 
-###
-#
-#   Recipe App
-#
-##
+
+def _id_param(name, description, required=True):
+    return openapi.Parameter(name, openapi.IN_QUERY, description=description, type=openapi.TYPE_INTEGER, required=required)
+
+
+def _int_param(request, name, required=True):
+    """Parse an integer query parameter. Returns (value, error_response)."""
+    raw = request.query_params.get(name)
+    if raw in (None, ""):
+        if required:
+            return None, error_response(ERROR_TYPES.ARGS.value, f"Missing param {name}.")
+        return None, None
+    try:
+        return int(raw), None
+    except (TypeError, ValueError):
+        return None, error_response(ERROR_TYPES.ARGS.value, f"'{name}' must be an integer.")
+
+
+def _visible_recipes(user):
+    return Recipe.objects.visible_to(user)
+
+
+def _get_visible_recipe(user, recipe_id):
+    return get_object_or_404(_visible_recipes(user), id=recipe_id)
+
+
+def _profile_owner(request):
+    """
+    Resolve the ``user_id`` whose lists are requested. Returns (owner, error).
+    Private profiles are only visible to their owner and to followers.
+    """
+    user_id, error = _int_param(request, 'user_id', required=False)
+    if error:
+        return None, error
+    if user_id is None or user_id == request.user.id:
+        return request.user, None
+
+    owner = get_object_or_404(User, id=user_id, is_active=True)
+    if owner.profile_type == User.ProfileType.PRIVATE and not Follow.objects.filter(follower=request.user, followed=owner).exists():
+        return None, error_response(ERROR_TYPES.PERMISSION.value, "This profile is private.", status.HTTP_403_FORBIDDEN)
+    return owner, None
+
+
+def _apply_search(query, request):
+    search_string = request.query_params.get('search_string') or None
+    search_tag = request.query_params.get('search_tag') or None
+
+    if search_string:
+        if search_string.isdigit():
+            query = query.filter(id=int(search_string))
+        else:
+            query = query.filter(Q(title__icontains=search_string) | Q(tags__text__icontains=search_string))
+    if search_tag:
+        query = query.filter(tags__text__icontains=search_tag)
+    return query.distinct()
 
 
 ###
@@ -93,293 +99,110 @@ from apps.common.constants import MAX_USER_NORMAL_SAVED_RECIPES, MAX_USER_PREMIU
 ##
 
 class RecipeView(APIView):
-    
+
     permission_classes = [IsAuthenticated]
-    
+
     @swagger_auto_schema(
         tags=['Recipe'],
         operation_summary="Get a recipe by ID",
-        operation_description="Get a recipe by ID for the authenticated user.",
-        manual_parameters=[
-            openapi.Parameter(
-                'id',
-                openapi.IN_QUERY,
-                description="The ID of the recipe to retrieve.",
-                type=openapi.TYPE_INTEGER,
-                required=True
-            ),
-        ],
-        responses={
-            200: openapi.Response(
-                description='The retrieved recipe data.',
-                schema=RecipeSerializer
-            ),
-            400: openapi.Response(
-                description='Bad request. The provided ID is not valid, or other parameter issues.',
-                schema=ErrorResponseSerializer
-            ),
-        }
+        manual_parameters=[_id_param('id', "The ID of the recipe to retrieve.")],
+        responses={200: RecipeSerializer, 400: ErrorResponseSerializer, 404: ErrorResponseSerializer},
     )
-    def get(self,request):
-        
-        " Retrieve the Authed User "
+    def get(self, request):
         user = request.user
-        
-        " Validate the parameters "
-        id = request.query_params.get('id')
-        if not id or not id.isdigit():
-            return Response(
-            ErrorResponseSerializer.from_params(
-                type=ERROR_TYPES.ARGS.value,
-                message="Recipe Id not supplied or invalid."
-            ).data,
-            status=status.HTTP_400_BAD_REQUEST
-            )
-        id = int(id)
-        
-        " Retrieve the instance "
-        try:
-            recipe = Recipe.objects.get(id=id)
-            
-            " Prevent access to private recipes "
-            if not recipe.is_public and recipe.created_by != user:
-                return Response(
-                    ErrorResponseSerializer.from_params(
-                        type=ERROR_TYPES.PERMISSION.value,
-                        message="You don't have permission to view this recipe."
-                    ).data,
-                    status=status.HTTP_403_FORBIDDEN
-                )
-            
-        except Recipe.DoesNotExist:
-            return Response(
-                ErrorResponseSerializer.from_params(
-                    type=ERROR_TYPES.MISSING_MODEL.value,
-                    message="User couldn't be found by this id."
-                ).data,
-                status=status.HTTP_400_BAD_REQUEST
-                )
-    
+
+        recipe_id, error = _int_param(request, 'id')
+        if error:
+            return error
+
+        recipe = get_object_or_404(_visible_recipes(user).with_stats(user), id=recipe_id)
+
         return Response(RecipeSerializer(recipe, context={'user': user}).data, status=status.HTTP_200_OK)
-            
+
     @swagger_auto_schema(
         tags=['Recipe'],
         operation_summary="Create a new recipe",
-        operation_description="Create a new recipe for the authenticated user.",
         request_body=RecipeSerializer,
-        responses={
-            201: openapi.Response(
-                description='Recipe created successfully.',
-                schema=RecipeSerializer
-            ),
-            400: openapi.Response(
-                description='Bad request. The provided data is not valid, or other parameter issues.',
-                schema=ErrorResponseSerializer
-            ),
-        }
+        responses={201: RecipeSerializer, 400: ErrorResponseSerializer},
     )
     def post(self, request):
-        
-        # Get authenticated user
-        user = request.user
-        
-        # Validate and save the recipe
-        serializer = RecipeSerializer(data=request.data, context={'user': user})
+        serializer = RecipeSerializer(data=request.data, context={'user': request.user})
+
         if not serializer.is_valid():
             return Response(ErrorResponseSerializer.from_serializer_errors(serializer).data, status=status.HTTP_400_BAD_REQUEST)
 
         serializer.save()
-
         return Response(serializer.data, status=status.HTTP_201_CREATED)
-    
 
     @swagger_auto_schema(
         tags=['Recipe'],
-        operation_summary="Delete a recipe by ID",
-        operation_description="Delete a recipe by ID for the authenticated user.",
-        manual_parameters=[
-            openapi.Parameter(
-                'id',
-                openapi.IN_QUERY,
-                description="The ID of the recipe to delete.",
-                type=openapi.TYPE_INTEGER,
-                required=True
-            ),
-        ],
-        responses={
-            200: openapi.Response(
-                description='The recipe was successfully deleted.',
-            ),
-            400: openapi.Response(
-                description='Bad request. The provided ID is not valid, or other parameter issues.',
-                schema=ErrorResponseSerializer
-            ),
-        }
+        operation_summary="Delete one of your recipes",
+        manual_parameters=[_id_param('id', "The ID of the recipe to delete.")],
+        responses={204: openapi.Response(description='Deleted.'), 400: ErrorResponseSerializer, 404: ErrorResponseSerializer},
     )
-    def delete(self,request):
-        
-        # Get user authed
-        user = request.user
-        
-        # Get args
-        id = request.GET.get('id')
+    def delete(self, request):
+        recipe_id, error = _int_param(request, 'id')
+        if error:
+            return error
 
-        # Validate args
-        if not id:
-            return Response(ErrorResponseSerializer.from_params(type=ERROR_TYPES.ARGS.value,message="Missing param Id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Retrieve the instance
-        try:
-            recipe = Recipe.objects.get(id=id,created_by = user)
-        except Recipe.DoesNotExist:
-            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.MISSING_MODEL.value,message="Recipe couldn't be found by this id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        
-        recipe.delete()
+        get_object_or_404(Recipe, id=recipe_id, created_by=request.user).delete()
 
-        return Response(status=status.HTTP_200_OK)
-    
-    
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
 class RecipeListView(APIView):
-    
+
     permission_classes = [IsAuthenticated]
-    
+
     @swagger_auto_schema(
         tags=['Recipe'],
-        operation_summary="Get a recipe by ID",
-        operation_description="Get a recipe by ID for the authenticated user.",
+        operation_summary="List recipes",
+        operation_description="Public recipes plus your own private ones, with optional filters and sorting.",
         manual_parameters=[
-            openapi.Parameter(
-                name='id',
-                in_=openapi.IN_QUERY,
-                description="The ID of the recipe to retrieve.",
-                type=openapi.TYPE_INTEGER,
-                required=True
-            ),
-            openapi.Parameter(
-                name='page',
-                in_=openapi.IN_QUERY,
-                description="The page number to retrieve. Defaults to 1.",
-                type=openapi.TYPE_INTEGER,
-                required=False
-            ),
-            openapi.Parameter(
-                name='page_size',
-                in_=openapi.IN_QUERY,
-                description="The number of recipes per page. Must be one of [5, 10, 20, 40]. Defaults to 5.",
-                type=openapi.TYPE_INTEGER,
-                required=False
-            ),
-            openapi.Parameter(
-                name='by',
-                in_=openapi.IN_QUERY,
-                description="The sorting method for the recipes. One of: random, date, verified, likes, saves, classification. Defaults to date.",
-                type=openapi.TYPE_STRING,
-                required=False
-            ),
-            openapi.Parameter(
-                name='user_id',
-                in_=openapi.IN_QUERY,
-                description="The ID of the user who created the recipes. Defaults to the authenticated user.",
-                type=openapi.TYPE_INTEGER,
-                required=False
-            ),
-            openapi.Parameter(
-                name='commented_by',
-                in_=openapi.IN_QUERY,
-                description="The ID of the user who commented on the recipes. Defaults to the authenticated user.",
-                type=openapi.TYPE_INTEGER,
-                required=False
-            ),
-            openapi.Parameter(
-                name='searchString',
-                in_=openapi.IN_QUERY,
-                description="The search string to filter the recipes by. Defaults to empty.",
-                type=openapi.TYPE_STRING,
-                required=False
-            ),
-            openapi.Parameter(
-                name='searchTag',
-                in_=openapi.IN_QUERY,
-                description="The tag to filter the recipes by. Defaults to empty.",
-                type=openapi.TYPE_STRING,
-                required=False
-            ),
+            *PAGINATION_PARAMETERS,
+            openapi.Parameter('by', openapi.IN_QUERY, description="Sorting: " + ", ".join(RecipeSortingTypes.values), type=openapi.TYPE_STRING),
+            _id_param('created_by', "Only recipes created by this user.", required=False),
+            openapi.Parameter('search_string', openapi.IN_QUERY, description="Search in title and tags (a number searches by id).", type=openapi.TYPE_STRING),
+            openapi.Parameter('search_tag', openapi.IN_QUERY, description="Filter by tag text.", type=openapi.TYPE_STRING),
+            openapi.Parameter('ingredients', openapi.IN_QUERY, description="Comma-separated ingredient names that must all be present.", type=openapi.TYPE_STRING),
         ],
-        responses={
-            200: openapi.Response(
-                description='The retrieved recipe data.',
-                schema=ListResponseSerializer
-            ),
-            400: openapi.Response(
-                description='Bad request. The provided ID is not valid, or other parameter issues.',
-                schema=ErrorResponseSerializer
-            ),
-        }
+        responses={200: ListResponseSerializer, 400: ErrorResponseSerializer, 404: ErrorResponseSerializer},
     )
-    def get(self,request):
-        
-
-        # Get user auth 
+    def get(self, request):
         user = request.user
 
-        # Get args
-        page = int(request.GET.get('page', 1))
-        page_size = int(request.GET.get('page_size', 5))
-        
-        by = request.GET.get('by')
-        created_by = request.GET.get('created_by')
-        commented_by = request.GET.get('commented_by')
-        search_string = request.GET.get('search_string')
-        search_tag = request.GET.get('search_tag')
-        ingredients = request.GET.get('ingredients')
-        
+        by = request.query_params.get('by')
+        ingredients = request.query_params.get('ingredients')
 
-        # Validate args
         if by and not RecipeSortingTypes.is_valid_choice(by):
-            return Response(ErrorResponseSerializer.from_params(type=ERROR_TYPES.ARGS.value,message="Sorting by is not in RECIPES_SORTING_TYPE list.").data,status=status.HTTP_400_BAD_REQUEST)
+            return error_response(ERROR_TYPES.ARGS.value, "Sorting by is not in RECIPES_SORTING_TYPE list.")
 
-        if search_string == "":
-            search_string = None
-        
-        if search_tag == "":
-            search_tag = None
+        created_by, error = _int_param(request, 'created_by', required=False)
+        if error:
+            return error
 
-        # Query building
-        if created_by:
-            try:
-                user = User.objects.get(id=created_by)
-            except User.DoesNotExist:
-                return Response(ErrorResponseSerializer.from_params(type=ERROR_TYPES.MISSING_MODEL.value,message="User couldn't be found by this id.").data, status=status.HTTP_400_BAD_REQUEST)
-            query = Recipe.objects.filter(created_by=user)
+        query = _visible_recipes(user)
+
+        if created_by is not None:
+            # A separate variable: liked / saved flags are always for the requester.
+            author = get_object_or_404(User, id=created_by)
+            query = query.filter(created_by=author)
         else:
-            query = Recipe.objects.all().order_by('id')
+            query = query.order_by('id')
 
-        if search_string:
-            
-            if search_string.isdigit():
-                query = query.filter(Q(id=search_string))
-            else:
-                query = query.filter(Q(title__icontains=search_string)|Q(tags__text__icontains=search_string))
+        query = _apply_search(query, request)
 
-        if search_tag:
-            query = query.filter(tags__text__icontains=search_tag)
-            
         if ingredients:
-            ingredients = ingredients.split(',')
+            ingredient_names = [name.strip() for name in ingredients.split(',') if name.strip()]
             query = query.annotate(
                 matched_ingredient_count=Count(
                     'ingredients',
-                    filter=Q(ingredients__ingredient__name__in=ingredients),
+                    filter=Q(ingredients__ingredient__name__in=ingredient_names),
                     distinct=True
                 )
-            ).filter(matched_ingredient_count=len(ingredients))
+            ).filter(matched_ingredient_count=len(ingredient_names))
 
-                
-        # Apply sorting
         match by:
-            case None:
-                pass
             case RecipeSortingTypes.DATE:
                 query = query.order_by('created_at')
             case RecipeSortingTypes.RANDOM:
@@ -387,34 +210,13 @@ class RecipeListView(APIView):
             case RecipeSortingTypes.VERIFIED:
                 query = query.filter(verified=True)
             case RecipeSortingTypes.LIKES:
-                query = query.annotate(liked_count=Count('users_liked')).order_by('-liked_count')
+                query = query.annotate(liked_count=Count('users_liked', distinct=True)).order_by('-liked_count')
             case RecipeSortingTypes.SAVES:
-                query = query.annotate(saved_count=Count('users_saved')).order_by('-saved_count')
+                query = query.annotate(saved_count=Count('users_saved', distinct=True)).order_by('-saved_count')
             case RecipeSortingTypes.CLASSIFICATION:
-                query = query.annotate(avg_rating=Avg('ratings__rating')).order_by('avg_rating')
-    
-        query = query.distinct()
-                
+                query = query.annotate(sort_rating=Avg('ratings__rating')).order_by('-sort_rating')
 
-        # Paginate the results
-        paginator = Paginator(query, page_size)
-
-        # Get the requested page
-        try:
-            records_page = paginator.page(page)
-        except Exception:
-            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.PAGINATION.value, message="Page does not exist.").data, status=status.HTTP_400_BAD_REQUEST)
-        
-        
-        return Response(
-                ListResponseSerializer.build__(
-                    request,
-                    page,
-                    paginator,
-                    serializer=SimpleRecipeSerializer(records_page, many=True, context={'user': user})
-                ).data,
-                status=status.HTTP_200_OK
-            )
+        return paginated_response(request, query.with_stats(user), SimpleRecipeSerializer, context={'user': user})
 
 
 ###
@@ -422,1089 +224,442 @@ class RecipeListView(APIView):
 ##
 
 class RecipeReportView(APIView):
-    
+
     permission_classes = [IsAuthenticated]
-    
+
     @swagger_auto_schema(
         tags=['Recipe Report'],
-        operation_summary="Get a recipe report by ID",
-        operation_description="Get a recipe report by ID for the authenticated user.",
-        manual_parameters=[
-            openapi.Parameter(
-                'id',
-                openapi.IN_QUERY,
-                description="The ID of the recipe report to retrieve.",
-                type=openapi.TYPE_INTEGER,
-                required=True
-            ),
-        ],
-        responses={
-            200: openapi.Response(
-                description='The retrieved recipe report data.',
-                schema=RecipeReportSerializer
-            ),
-            400: openapi.Response(
-                description='Bad request. The provided ID is not valid, or other parameter issues.',
-                schema=ErrorResponseSerializer
-            ),
-        }
+        operation_summary="Get one of your recipe reports",
+        manual_parameters=[_id_param('id', "The ID of the recipe report.")],
+        responses={200: RecipeReportSerializer, 400: ErrorResponseSerializer, 404: ErrorResponseSerializer},
     )
-    def get(self,request):
-        
-        # TODO not really needed yet
+    def get(self, request):
+        report_id, error = _int_param(request, 'id')
+        if error:
+            return error
 
+        recipe_report = get_object_or_404(RecipeReport, id=report_id, user=request.user)
+        return Response(RecipeReportSerializer(recipe_report, context={'user': request.user}).data, status=status.HTTP_200_OK)
+
+    @swagger_auto_schema(
+        tags=['Recipe Report'],
+        operation_summary="Report a recipe",
+        manual_parameters=[_id_param('recipe_id', "The ID of the recipe to report.")],
+        request_body=RecipeReportSerializer,
+        responses={201: RecipeReportSerializer, 400: ErrorResponseSerializer, 404: ErrorResponseSerializer},
+    )
+    def post(self, request):
+        user = request.user
+
+        recipe_id, error = _int_param(request, 'recipe_id')
+        if error:
+            return error
+
+        recipe = _get_visible_recipe(user, recipe_id)
+
+        serializer = RecipeReportSerializer(data=request.data, context={'user': user, 'recipe': recipe})
+        if not serializer.is_valid():
+            return Response(ErrorResponseSerializer.from_serializer_errors(serializer).data, status=status.HTTP_400_BAD_REQUEST)
+
+        serializer.save()
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    @swagger_auto_schema(
+        tags=['Recipe Report'],
+        operation_summary="Update one of your recipe reports",
+        manual_parameters=[_id_param('id', "The ID of the recipe report to update.")],
+        request_body=RecipeReportPatchSerializer,
+        responses={200: RecipeReportSerializer, 400: ErrorResponseSerializer, 404: ErrorResponseSerializer},
+    )
+    def patch(self, request):
+        report_id, error = _int_param(request, 'id')
+        if error:
+            return error
+
+        recipe_report = get_object_or_404(RecipeReport, id=report_id, user=request.user)
+
+        serializer = RecipeReportPatchSerializer(recipe_report, data=request.data, partial=True)
+        if not serializer.is_valid():
+            return Response(ErrorResponseSerializer.from_serializer_errors(serializer).data, status=status.HTTP_400_BAD_REQUEST)
+
+        serializer.save()
+        return Response(serializer.data, status=status.HTTP_200_OK)
+
+    @swagger_auto_schema(
+        tags=['Recipe Report'],
+        operation_summary="Delete one of your recipe reports",
+        manual_parameters=[_id_param('id', "The ID of the recipe report to delete.")],
+        responses={204: openapi.Response(description='Deleted.'), 400: ErrorResponseSerializer, 404: ErrorResponseSerializer},
+    )
+    def delete(self, request):
+        report_id, error = _int_param(request, 'id')
+        if error:
+            return error
+
+        get_object_or_404(RecipeReport, id=report_id, user=request.user).delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
-    
-    @swagger_auto_schema(
-        tags=['Recipe Report'],
-        operation_summary="Create a recipe report",
-        operation_description="Create a recipe report for the authenticated user.",
-        request_body=openapi.Schema(
-            type=openapi.TYPE_OBJECT,
-            properties={
-                'recipe_id': openapi.Schema(type=openapi.TYPE_INTEGER, description='The ID of the recipe to report.'),
-                'category': openapi.Schema(type=openapi.TYPE_STRING, description='The category of the issue.', enum=list(RecipeReport.Type)),
-                'description': openapi.Schema(type=openapi.TYPE_STRING, description='The description of the issue.'),
-                'verified': openapi.Schema(type=openapi.TYPE_BOOLEAN, description='Whether the issue is verified or not.'),
-            },
-            required=['recipe_id', 'category', 'description', 'verified']
-        ),
-        responses={
-            201: openapi.Response(
-                description='The created recipe report data.',
-                schema=RecipeReportSerializer
-            ),
-            400: openapi.Response(
-                description='Bad request. The provided data is not valid, or other parameter issues.',
-                schema=ErrorResponseSerializer
-            ),
-        }
-    )
-    def post(self,request):
-        
-        # Get user authed
-        user = request.user
-        
-        # Get args
-        recipe_id = request.GET.get('recipe_id')
 
-        # Validate args
-        if not recipe_id:
-            return Response(ErrorResponseSerializer.from_params(type=ERROR_TYPES.ARGS.value,message="Missing param RecipeId.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Get Instance
-        try:
-            recipe = Recipe.objects.get(id=recipe_id)
-        except User.DoesNotExist:
-            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.MISSING_MODEL.value,message="Recipe couldn't be found by this id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Validate serializer
-        serializer = RecipeReportSerializer(data=request.data, context={'user': user,'recipe': recipe})
-        if not serializer.is_valid():
-            return Response(ErrorResponseSerializer.from_serializer_errors(serializer).data, status=status.HTTP_400_BAD_REQUEST)
-
-        serializer.save()
-
-        return Response(serializer.data,status=status.HTTP_201_CREATED)
-    
-    @swagger_auto_schema(
-        tags=['Recipe Report'],
-        operation_summary="Update a recipe report",
-        operation_description="Update a recipe report by ID for the authenticated user.",
-        manual_parameters=[
-            openapi.Parameter(
-                'id',
-                openapi.IN_QUERY,
-                description="The ID of the recipe report to update.",
-                type=openapi.TYPE_INTEGER,
-                required=True
-            ),
-        ],
-        request_body=openapi.Schema(
-            type=openapi.TYPE_OBJECT,
-            properties={
-                'category': openapi.Schema(type=openapi.TYPE_STRING, description='The category of the issue.', enum=list(RecipeReport.Type)),
-                'description': openapi.Schema(type=openapi.TYPE_STRING, description='The description of the issue.'),
-                'verified': openapi.Schema(type=openapi.TYPE_BOOLEAN, description='Whether the issue is verified or not.'),
-            },
-            required=['category', 'description', 'verified']
-        ),
-        responses={
-            200: openapi.Response(
-                description='The updated recipe report data.',
-                schema=RecipeReportSerializer
-            ),
-            400: openapi.Response(
-                description='Bad request. The provided ID is not valid, or other parameter issues.',
-                schema=ErrorResponseSerializer
-            ),
-        }
-    )
-    def post(self,request):
-        
-        # Get user authed
-        user = request.user
-        
-        # Get args
-        id = int(request.GET.get('id', -1))
-        
-        # Validate args
-        if id == -1:
-            return Response(ErrorResponseSerializer.from_params(type=ERROR_TYPES.ARGS.value,message="Recipe Report Id not supplied.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Retrieve the instance
-        try:
-            recipe_report = RecipeReport.objects.get(id=id, user = user)
-        except RecipeReport.DoesNotExist:
-            return Response(ErrorResponseSerializer.from_params(type=ERROR_TYPES.MISSING_MODEL.value,message="Recipe Report can't be found by this id.").data, status=status.HTTP_400_BAD_REQUEST)
-        
-        
-        # Deserialize the incoming data
-        
-        serializer = RecipeReportPatchSerializer(recipe_report, data=request.data)
-        
-        # Validate and update the instance
-        if not serializer.is_valid():
-            return Response(ErrorResponseSerializer.from_serializer_errors(serializer).data, status=status.HTTP_400_BAD_REQUEST)
-        
-        
-        serializer.save()
-        return Response(serializer.data,status=status.HTTP_200_OK)
-
-    @swagger_auto_schema(
-        tags=['Recipe Report'],
-        operation_summary="Delete a recipe report",
-        operation_description="Delete a recipe report by ID for the authenticated user.",
-        manual_parameters=[
-            openapi.Parameter(
-                'id',
-                openapi.IN_QUERY,
-                description="The ID of the recipe report to delete.",
-                type=openapi.TYPE_INTEGER,
-                required=True
-            ),
-        ],
-        responses={
-            200: openapi.Response(
-                description='The deleted recipe report data.',
-                schema=RecipeReportSerializer
-            ),
-            400: openapi.Response(
-                description='Bad request. The provided ID is not valid, or other parameter issues.',
-                schema=ErrorResponseSerializer
-            ),
-        }
-    )
-    def delete(self,request):
-        
-        # Get user authed
-        user = request.user
-        
-        # Get args
-        id = request.GET.get('id')
-
-        # Validate args
-        if not id:
-            return Response(ErrorResponseSerializer.from_params(type=ERROR_TYPES.ARGS.value,message="Missing param Id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Get Instance
-        try:
-            recipe_report = RecipeReport.objects.get(id=id,user = user)
-        except RecipeReport.DoesNotExist:
-            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.MISSING_MODEL.value,message="Recipe Report couldn't be found by this id.").data,status=status.HTTP_400_BAD_REQUEST)
-
-        # Delete instance
-        recipe_report.delete()
-
-        return Response(status=status.HTTP_200_OK)
 
 class RecipeReportListView(APIView):
-    
+
     permission_classes = [IsAuthenticated]
+
     @swagger_auto_schema(
         tags=['Recipe Report'],
-        operation_summary="Get a list of recipe reports",
-        operation_description="List all recipe reports for the authenticated user.",
-        manual_parameters=[
-            openapi.Parameter(
-                'page',
-                openapi.IN_QUERY,
-                description="The page number to retrieve.",
-                type=openapi.TYPE_INTEGER,
-            ),
-            openapi.Parameter(
-                'page_size',
-                openapi.IN_QUERY,
-                description="The number of items per page.",
-                type=openapi.TYPE_INTEGER,
-            ),
-        ],
-        responses={
-            200: openapi.Response(
-                description='A list of recipe reports.',
-                schema=ListResponseSerializer(many=True),
-            ),
-            400: openapi.Response(
-                description='Bad request. The provided parameters are not valid, or other parameter issues.',
-                schema=ErrorResponseSerializer,
-            ),
-        }
+        operation_summary="List your recipe reports",
+        manual_parameters=PAGINATION_PARAMETERS,
+        responses={200: ListResponseSerializer, 400: ErrorResponseSerializer},
     )
-    def get(self,request):
-        
-        # Get user auth id
-        user = request.user
+    def get(self, request):
+        query = RecipeReport.objects.filter(user=request.user).select_related('user', 'recipe').order_by('-created_at')
+        return paginated_response(request, query, RecipeReportSerializer, context={'user': request.user})
 
-        # Get args
-        page = int(request.GET.get('page', 1))
-        page_size = int(request.GET.get('page_size', 5))
-        
-        # Query building
-        query = RecipeReport.objects.filter ( user = user)
 
-        # Paginate the results
-        paginator = Paginator(query, page_size)
-
-        # Get the requested page
-        try:
-            records_page = paginator.page(page)
-        except Exception:
-            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.PAGINATION.value, message="Page does not exist.").data, status=status.HTTP_400_BAD_REQUEST)
-
-        return Response(
-            ListResponseSerializer.build_(request,page, paginator, serializer=RecipeReport(records_page, many=True), endpoint_name="api_calendar_list").data,
-            status=status.HTTP_200_OK
-        )
-
-##
+###
 #   Recipe Rating
 ##
 
 class RecipeRatingView(APIView):
-    
+
     permission_classes = [IsAuthenticated]
-    
+
     @swagger_auto_schema(
         tags=['Recipe Rating'],
-        operation_summary="Get a recipe rating by ID",
-        operation_description="Get a recipe rating by ID for the authenticated user.",
-        manual_parameters=[
-            openapi.Parameter(
-                'id',
-                openapi.IN_QUERY,
-                description="The ID of the recipe rating to retrieve.",
-                type=openapi.TYPE_INTEGER,
-                required=True
-            ),
-        ],
-        responses={
-            200: openapi.Response(
-                description='The retrieved recipe rating data.',
-                schema=RecipeRatingSerializer
-            ),
-            400: openapi.Response(
-                description='Bad request. The provided ID is not valid, or other parameter issues.',
-                schema=ErrorResponseSerializer
-            ),
-        }
+        operation_summary="Get one of your recipe ratings",
+        manual_parameters=[_id_param('id', "The ID of the rating.")],
+        responses={200: RecipeRatingSerializer, 400: ErrorResponseSerializer, 404: ErrorResponseSerializer},
     )
-    def get(self,request):
-        
-        # Get user authed
-        user = request.user
-        
-        # Get args
-        id = request.GET.get('id')
-        
-        # Validate args
-        if not id:
-            return Response(ErrorResponseSerializer.from_params(type=ERROR_TYPES.ARGS.value,message="Missing param Id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Get Instance
-        try:
-            recipe_rating = user.recipe_ratings.get(id=id)
-        except RecipeRating.DoesNotExist:
-            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.MISSING_MODEL.value,message="Recipe Rating couldn't be found by this id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        return Response(RecipeRatingSerializer(recipe_rating).data,status=status.HTTP_200_OK)
-        
+    def get(self, request):
+        rating_id, error = _int_param(request, 'id')
+        if error:
+            return error
+
+        recipe_rating = get_object_or_404(RecipeRating, id=rating_id, user=request.user)
+        return Response(RecipeRatingSerializer(recipe_rating).data, status=status.HTTP_200_OK)
+
     @swagger_auto_schema(
         tags=['Recipe Rating'],
-        operation_summary="Create a recipe rating",
-        operation_description="Create a recipe rating for the authenticated user.",
-        manual_parameters=[
-            openapi.Parameter(
-                'recipe_id',
-                openapi.IN_QUERY,
-                description="The ID of the recipe to rate.",
-                type=openapi.TYPE_INTEGER,
-                required=True
-            ),
-        ],
-        request_body=openapi.Schema(
-            type=openapi.TYPE_OBJECT,
-            properties={ 
-                        'rating': openapi.Schema(type=openapi.TYPE_INTEGER, description='The rating value (1-5).', enum=[1, 2, 3, 4, 5]),
-            },
-            required=['rating']
-        ),
-        responses={
-            201: openapi.Response(
-                description='The created recipe rating data.',
-                schema=RecipeRatingSerializer
-            ),
-            400: openapi.Response(
-                description='Bad request. The provided data is not valid, or other parameter issues.',
-                schema=ErrorResponseSerializer
-            ),
-        }
-    )     
-    def post(self,request):
-        
-        # Get user authed
+        operation_summary="Rate a recipe (rating again replaces your previous rating)",
+        manual_parameters=[_id_param('id', "The ID of the recipe to rate.")],
+        request_body=RecipeRatingSerializer,
+        responses={201: openapi.Response(description="The recipe's new average rating."), 400: ErrorResponseSerializer, 404: ErrorResponseSerializer},
+    )
+    def post(self, request):
         user = request.user
-        
-        # Get args
-        recipe_id = request.GET.get('id')
-        
-        # Validate args
-        if not recipe_id:
-            return Response(ErrorResponseSerializer.from_params(type=ERROR_TYPES.ARGS.value,message="Missing param Id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Get Instance
-        try:
-            recipe = Recipe.objects.get(id=recipe_id)
-        except Recipe.DoesNotExist:
-            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.MISSING_MODEL.value,message="Recipe couldn't be found by this id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Validate serializer
-        serializer = RecipeRatingSerializer(data=request.data, context={'user': user,'recipe': recipe})
+
+        recipe_id, error = _int_param(request, 'id')
+        if error:
+            return error
+
+        recipe = _get_visible_recipe(user, recipe_id)
+
+        serializer = RecipeRatingSerializer(data=request.data, context={'user': user, 'recipe': recipe})
         if not serializer.is_valid():
-            return Response(ErrorResponseSerializer.from_serializer_errors(serializer).data, status=status.HTTP_400_BAD_REQUEST)    
-        
+            return Response(ErrorResponseSerializer.from_serializer_errors(serializer).data, status=status.HTTP_400_BAD_REQUEST)
+
         serializer.save()
-        
-        return Response(recipe.rating,status=status.HTTP_201_CREATED)
-    
+        return Response(recipe.rating, status=status.HTTP_201_CREATED)
+
     @swagger_auto_schema(
         tags=['Recipe Rating'],
-        operation_summary="Delete a recipe rating",
-        operation_description="Delete a recipe rating by ID for the authenticated user.",
-        manual_parameters=[
-            openapi.Parameter(
-                'id',
-                openapi.IN_QUERY,
-                description="The ID of the recipe rating to delete.",
-                type=openapi.TYPE_INTEGER,
-                required=True
-            ),
-        ],
-        responses={
-            200: openapi.Response(
-                description='The recipe rating was successfully deleted.',
-            ),
-            400: openapi.Response(
-                description='Bad request. The provided ID is not valid, or other parameter issues.',
-                schema=ErrorResponseSerializer
-            ),
-        }
+        operation_summary="Delete your rating of a recipe",
+        manual_parameters=[_id_param('id', "The ID of the rated recipe.")],
+        responses={204: openapi.Response(description='Deleted.'), 400: ErrorResponseSerializer, 404: ErrorResponseSerializer},
     )
-    def delete(self,request):
-        
-        # Get user authed
-        user = request.user
-        
-        # Get args
-        recipe_id = request.GET.get('id')
-        
-        # Validate args
-        if not recipe_id:
-            return Response(ErrorResponseSerializer.from_params(type=ERROR_TYPES.ARGS.value,message="Missing param Id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Get Instance
-        try:
-            recipe_rating = user.recipe_ratings.get(recipe__id=recipe_id)
-            recipe_rating.delete()
-        except RecipeRating.DoesNotExist:
-            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.MISSING_MODEL.value,message="Recipe Rating couldn't be found by this id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        return Response(status=status.HTTP_200_OK)
+    def delete(self, request):
+        recipe_id, error = _int_param(request, 'id')
+        if error:
+            return error
+
+        get_object_or_404(RecipeRating, recipe_id=recipe_id, user=request.user).delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
 
 class RecipeRatingListView(APIView):
-    
+
     permission_classes = [IsAuthenticated]
-    
+
     @swagger_auto_schema(
         tags=['Recipe Rating'],
-        operation_summary="Get a list of recipe ratings",
-        operation_description="List all recipe ratings for the authenticated user.",
-        manual_parameters=[
-            openapi.Parameter(
-                'page',
-                openapi.IN_QUERY,
-                description="The page number to retrieve.",
-                type=openapi.TYPE_INTEGER,
-            ),
-            openapi.Parameter(
-                'page_size',
-                openapi.IN_QUERY,
-                description="The number of items per page.",
-                type=openapi.TYPE_INTEGER,
-            ),
-        ],
-        responses={
-            200: openapi.Response(
-                description='A list of recipe ratings.',
-                schema=ListResponseSerializer(many=True),
-            ),
-            400: openapi.Response(
-                description='Bad request. The provided parameters are not valid, or other parameter issues.',
-                schema=ErrorResponseSerializer,
-            ),
-        }
+        operation_summary="List your recipe ratings",
+        manual_parameters=PAGINATION_PARAMETERS,
+        responses={200: ListResponseSerializer, 400: ErrorResponseSerializer},
     )
-    def get(self,request):
-        
-        # Get user authed
-        user = request.user
-        
-        # Get args
-        page = int(request.GET.get('page', 1))
-        page_size = int(request.GET.get('page_size', 5))
-        
-        # Query building
-        query = user.recipe_ratings.all()
-        
-        # Paginate the results
-        paginator = Paginator(query, page_size)
-
-        # Get the requested page
-        try:
-            records_page = paginator.page(page)
-        except Exception:
-            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.PAGINATION.value, message="Page does not exist.").data, status=status.HTTP_400_BAD_REQUEST)
-        
-        return Response(
-            ListResponseSerializer.build_(
-                request,
-                page,
-                paginator,
-                serializer=RecipeRatingSerializer(records_page, many=True), 
-                endpoint_name="api_recipe_rating_list"
-            ).data,
-            status=status.HTTP_200_OK
-        )
-    
+    def get(self, request):
+        query = request.user.recipe_ratings.all().order_by('-created_at')
+        return paginated_response(request, query, RecipeRatingSerializer)
 
 
 ###
-#   Comment
+#   Comments
 ##
 
 class CommentView(APIView):
-    
+
     permission_classes = [IsAuthenticated]
-    
-    
-    def get(self,request):
-        
-        # Get user authed
+
+    @swagger_auto_schema(tags=['Comment'], operation_summary="Get a comment", manual_parameters=[_id_param('id', "Comment ID.")],
+                         responses={200: CommentSerializer, 400: ErrorResponseSerializer, 404: ErrorResponseSerializer})
+    def get(self, request):
+        comment_id, error = _int_param(request, 'id')
+        if error:
+            return error
+
+        comment = get_object_or_404(
+            Comment.objects.filter(recipe__in=_visible_recipes(request.user)).annotate(likes_c=Count('likes')),
+            id=comment_id,
+        )
+        return Response(CommentSerializer(comment).data, status=status.HTTP_200_OK)
+
+    @swagger_auto_schema(tags=['Comment'], operation_summary="Comment on a recipe", manual_parameters=[_id_param('recipe_id', "Recipe ID.")],
+                         request_body=CommentSerializer, responses={201: CommentSerializer, 400: ErrorResponseSerializer, 404: ErrorResponseSerializer})
+    def post(self, request):
         user = request.user
-        
-        # Get args
-        id = request.GET.get('id')
 
-        # Validate args
-        if not id:
-            return Response(ErrorResponseSerializer.from_params(type=ERROR_TYPES.ARGS.value,message="Missing param Id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Get Instance
-        try:
-            comment = Comment.objects.get(id=id)
-        except Comment.DoesNotExist:
-            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.MISSING_MODEL.value,message="Comment couldn't be found by this id.").data,status=status.HTTP_400_BAD_REQUEST)
+        recipe_id, error = _int_param(request, 'recipe_id')
+        if error:
+            return error
 
+        recipe = _get_visible_recipe(user, recipe_id)
 
-        return Response(CommentSerializer(comment).data,status=status.HTTP_201_CREATED)
-    
-    def post(self,request):
-        
-        # Get user authed
-        user = request.user
-        
-        # Get args
-        id = request.GET.get('recipe_id')
-
-        # Validate args
-        if not id:
-            return Response(ErrorResponseSerializer.from_params(type=ERROR_TYPES.ARGS.value,message="Missing param Id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Get Instance
-        try:
-            recipe = Recipe.objects.get(id=id)
-        except Recipe.DoesNotExist:
-            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.MISSING_MODEL.value,message="Recipe couldn't be found by this id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Validate serializer
-        serializer = CommentSerializer(data=request.data, context={'user': user,'recipe': recipe})
+        serializer = CommentSerializer(data=request.data, context={'user': user, 'recipe': recipe})
         if not serializer.is_valid():
             return Response(ErrorResponseSerializer.from_serializer_errors(serializer).data, status=status.HTTP_400_BAD_REQUEST)
 
-        # Save model
         serializer.save()
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
 
-        return Response(serializer.data,status=status.HTTP_201_CREATED)
-    
+    @swagger_auto_schema(tags=['Comment'], operation_summary="Edit one of your comments", manual_parameters=[_id_param('id', "Comment ID.")],
+                         request_body=CommentPatchSerializer, responses={200: CommentSerializer, 400: ErrorResponseSerializer, 404: ErrorResponseSerializer})
+    def patch(self, request):
+        comment_id, error = _int_param(request, 'id')
+        if error:
+            return error
 
-    def patch(self,request):
-        
-        # Get user authed
-        user = request.user
-        
-        # Get args
-        id = int(request.GET.get('id', -1))
-        
-        # Validate args
-        if id == -1:
-            return Response(ErrorResponseSerializer.from_params(type=ERROR_TYPES.ARGS.value,message="Recipe Report Id not supplied.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Retrieve the instance
-        try:
-            instance = Comment.objects.get(id=id, user = user)
-        except Comment.DoesNotExist:
-            return Response(ErrorResponseSerializer.from_params(type=ERROR_TYPES.MISSING_MODEL.value,message="Recipe Report can't be found by this id.").data, status=status.HTTP_400_BAD_REQUEST)
-        
-        
-        # Deserialize the incoming data
-        
-        serializer = CommentPatchSerializer(instance, data=request.data)
-        
-        # Validate and update the instance
+        instance = get_object_or_404(Comment, id=comment_id, user=request.user)
+
+        serializer = CommentPatchSerializer(instance, data=request.data, partial=True)
         if not serializer.is_valid():
             return Response(ErrorResponseSerializer.from_serializer_errors(serializer).data, status=status.HTTP_400_BAD_REQUEST)
-        
-        # Save Instance
+
         serializer.save()
-        return Response(serializer.data,status=status.HTTP_200_OK)
+        return Response(serializer.data, status=status.HTTP_200_OK)
 
-    
-    def delete(self,request):
-        
-        # Get user authed
-        user = request.user
-        
-        # Get args
-        id = request.GET.get('id')
+    @swagger_auto_schema(tags=['Comment'], operation_summary="Delete one of your comments", manual_parameters=[_id_param('id', "Comment ID.")],
+                         responses={204: openapi.Response(description='Deleted.'), 400: ErrorResponseSerializer, 404: ErrorResponseSerializer})
+    def delete(self, request):
+        comment_id, error = _int_param(request, 'id')
+        if error:
+            return error
 
-        # Validate args
-        if not id:
-            return Response(ErrorResponseSerializer.from_params(type=ERROR_TYPES.ARGS.value,message="Missing param Id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Get Instance
-        try:
-            instance = Comment.objects.get(id=id,user = user)
-        except Comment.DoesNotExist:
-            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.MISSING_MODEL.value,message="Recipe Report couldn't be found by this id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Delete Instance
-        instance.delete()
+        get_object_or_404(Comment, id=comment_id, user=request.user).delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
-        return Response(status=status.HTTP_200_OK)
 
 class CommentListView(APIView):
-    
+
     permission_classes = [IsAuthenticated]
-    
-    def get(self,request):
-        
-        # Get user auth id
-        user = request.user
 
-        # Get args
-        page = int(request.GET.get('page', 1))
-        page_size = int(request.GET.get('page_size', 5))
-        recipe_id = request.GET.get('recipe_id')
-        client_id = request.GET.get('client_id')
-        
-        
-        # Query building
-        query = Comment.objects.order_by("-created_at",)
-        
-        if recipe_id:
-            query = query.filter(recipe__id= int(recipe_id))
-        
-        if client_id:
-            query = query.filter(recipe= int(client_id))
+    @swagger_auto_schema(
+        tags=['Comment'],
+        operation_summary="List comments",
+        manual_parameters=[
+            _id_param('recipe_id', "Only comments on this recipe.", required=False),
+            _id_param('client_id', "Only comments written by this user.", required=False),
+            *PAGINATION_PARAMETERS,
+        ],
+        responses={200: ListResponseSerializer, 400: ErrorResponseSerializer},
+    )
+    def get(self, request):
+        recipe_id, error = _int_param(request, 'recipe_id', required=False)
+        if error:
+            return error
+        client_id, error = _int_param(request, 'client_id', required=False)
+        if error:
+            return error
 
+        query = (
+            Comment.objects.filter(recipe__in=_visible_recipes(request.user))
+            .select_related('user', 'recipe', 'recipe__created_by')
+            .prefetch_related('recipe__tags')
+            .annotate(likes_c=Count('likes'))
+            .order_by("-created_at")
+        )
+        if recipe_id is not None:
+            query = query.filter(recipe_id=recipe_id)
+        if client_id is not None:
+            query = query.filter(user_id=client_id)
 
-        # Paginate the results
-        paginator = Paginator(query, page_size)
+        return paginated_response(request, query, CommentSerializer)
 
-        
-        # Get the requested page
-        try:
-            records_page = paginator.page(page)
-        except Exception:
-            return Response(ErrorResponseSerializer.from_dict({"exception":"Page does not exist."}).data, status=status.HTTP_400_BAD_REQUEST)
-        
-        return Response(
-            ListResponseSerializer.build_(request,page,paginator,serializer = CommentSerializer(records_page, many=True),endpoint_name="api_comment_list").data,
-            status=status.HTTP_200_OK)
 
 class CommentLikeView(APIView):
-    
+
     permission_classes = [IsAuthenticated]
-    
-    def post(self,request):
-        
-        # Get user authed
-        user = request.user
-        
-        # Get args
-        id = request.GET.get('id')
 
-        # Validate args
-        if not id:
-            return Response(ErrorResponseSerializer.from_params(type=ERROR_TYPES.ARGS.value,message="Missing param Id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Get Instance
-        try:
-            instance = Comment.objects.get(id=id)
-        except Comment.DoesNotExist:
-            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.MISSING_MODEL.value,message="Recipe couldn't be found by this id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Increment likes ( TODO idk if a many to many relation would be usefull to confirm likes )
-        instance.likes.add(user)
-        # Save model
-        instance.save()
+    def _comment(self, request):
+        comment_id, error = _int_param(request, 'id')
+        if error:
+            return None, error
+        return get_object_or_404(Comment.objects.filter(recipe__in=_visible_recipes(request.user)), id=comment_id), None
 
-        return Response(CommentSerializer(instance).data,status=status.HTTP_201_CREATED)
+    @swagger_auto_schema(tags=['Comment'], operation_summary="Like a comment", manual_parameters=[_id_param('id', "Comment ID.")],
+                         responses={201: CommentSerializer, 400: ErrorResponseSerializer, 404: ErrorResponseSerializer})
+    def post(self, request):
+        instance, error = self._comment(request)
+        if error:
+            return error
 
-    
-    def delete(self,request):
-        
-        # Get user authed
-        user = request.user
-        
-        # Get args
-        id = request.GET.get('id')
+        instance.likes.add(request.user)
+        return Response(CommentSerializer(instance).data, status=status.HTTP_201_CREATED)
 
-        # Validate args
-        if not id:
-            return Response(ErrorResponseSerializer.from_params(type=ERROR_TYPES.ARGS.value,message="Missing param Id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Get Instance
-        try:
-            instance = Comment.objects.get(id=id)
-        except Comment.DoesNotExist:
-            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.MISSING_MODEL.value,message="Recipe couldn't be found by this id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Increment likes ( TODO idk if a many to many relation would be usefull to confirm likes )
-        instance.likes.remove(user)
-        # Save model
-        instance.save()
+    @swagger_auto_schema(tags=['Comment'], operation_summary="Remove your like from a comment", manual_parameters=[_id_param('id', "Comment ID.")],
+                         responses={200: CommentSerializer, 400: ErrorResponseSerializer, 404: ErrorResponseSerializer})
+    def delete(self, request):
+        instance, error = self._comment(request)
+        if error:
+            return error
 
-        return Response(CommentSerializer(instance).data,status=status.HTTP_201_CREATED)
-    
+        instance.likes.remove(request.user)
+        return Response(CommentSerializer(instance).data, status=status.HTTP_200_OK)
+
+
 ###
-#   Background
+#   Likes, saves, created
 ##
 
+USER_LIST_PARAMETERS = [
+    _id_param('user_id', "Whose list to show (default: the authenticated user). Private profiles: followers only.", required=False),
+    openapi.Parameter('search_string', openapi.IN_QUERY, description="Search in title and tags.", type=openapi.TYPE_STRING),
+    openapi.Parameter('search_tag', openapi.IN_QUERY, description="Filter by tag text.", type=openapi.TYPE_STRING),
+    *PAGINATION_PARAMETERS,
+]
 
-#   Liked recipes shound not be saved (on Frontend local memory)
 
 class RecipesLikedView(APIView):
-    
+
     permission_classes = [IsAuthenticated]
-    
-    def get(self,request):
-        # Get user auth id
+
+    @swagger_auto_schema(tags=['Recipe Like'], operation_summary="List liked recipes", manual_parameters=USER_LIST_PARAMETERS,
+                         responses={200: ListResponseSerializer, 400: ErrorResponseSerializer, 403: ErrorResponseSerializer, 404: ErrorResponseSerializer})
+    def get(self, request):
         user = request.user
 
-        # Get args
-        page = int(request.GET.get('page', 1))
-        page_size = int(request.GET.get('page_size', 5))
-        user_id = request.GET.get('user_id')
-        search_string = request.GET.get('search_string')
-        search_tag = request.GET.get('search_tag')
-        
-        # Validate args
-        
-        if search_string == "":
-            search_string = None
-        
-        if search_tag == "":
-            search_tag = None
-        
-        
-        if user_id:
-            
-            # Get Instance
-            try:
-                user_instance = User.objects.get(id=user_id)
-            except User.DoesNotExist:
-                return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.MISSING_MODEL.value,message="Recipe Report couldn't be found by this id.").data,status=status.HTTP_400_BAD_REQUEST)
-            
-            # Query building
-            query = user_instance.liked_recipes.all()
-            
-        else:
-            
-            # Query building
-            query = user.liked_recipes.all()
-        
+        owner, error = _profile_owner(request)
+        if error:
+            return error
 
-        if search_string:
-            
-            if search_string.isdigit():
-                query = query.filter(Q(id=search_string))
-            else:
-                query = query.filter(Q(title__icontains=search_string)|Q(tags__title__icontains=search_string)).distinct()
-        
-        if search_tag:
-            query = query.filter(tags__title__icontains=search_tag)
-            
-        # Paginate the results
-        paginator = Paginator(query, page_size)
+        query = _apply_search(_visible_recipes(user).filter(users_liked=owner), request)
 
-        # Get the requested page
-        try:
-            records_page = paginator.page(page) 
-        except Exception:
-            return Response(ErrorResponseSerializer.from_dict({"exception":"Page does not exist."}).data, status=status.HTTP_400_BAD_REQUEST)
+        return paginated_response(request, query.with_stats(user), SimpleRecipeSerializer, context={'user': user})
 
-        return Response(
-            ListResponseSerializer.build_(request,page, paginator, serializer=SimpleRecipeSerializer(records_page, many=True,context={'user':user}), endpoint_name="api_recipes_liked").data,
-            status=status.HTTP_200_OK
-        )
-    
-    def post(self,request):
-        
-        # Get user authed
-        user = request.user
-        
-        # Get args
-        id = request.GET.get('id')
-
-        # Validate args
-        if not id:
-            return Response(ErrorResponseSerializer.from_params(type=ERROR_TYPES.ARGS.value,message="Missing param Id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Get Instance
-        try:
-            instance = Recipe.objects.get(id=id)
-        except Recipe.DoesNotExist:
-            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.MISSING_MODEL.value,message="Recipe couldn't be found by this id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Increment likes ( TODO idk if a many to many relation would be usefull to confirm likes )
-        instance.users_liked.add(user)
-        # Save model
-        instance.save()
-
-        return Response(RecipeSerializer(instance,context={'user':user}).data,status=status.HTTP_201_CREATED)
-
-    
-    def delete(self,request):
-        
-        # Get user authed
-        user = request.user
-        
-        # Get args
-        id = request.GET.get('id')
-
-        # Validate args
-        if not id:
-            return Response(ErrorResponseSerializer.from_params(type=ERROR_TYPES.ARGS.value,message="Missing param Id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Get Instance
-        try:
-            instance = Recipe.objects.get(id=id)
-        except Recipe.DoesNotExist:
-            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.MISSING_MODEL.value,message="Recipe couldn't be found by this id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Increment likes ( TODO idk if a many to many relation would be usefull to confirm likes )
-        instance.users_liked.remove(user)
-        # Save model
-        instance.save()
-
-        return Response(RecipeSerializer(instance,context={'user':user}).data,status=status.HTTP_200_OK)
-
-
-#   User Normal can only have 25 saved recipes (on Frontend local memory)
-#   User Premium can have 100 saved recipes (on Frontend local memory)
-  
-class RecipesSavedView(APIView):
-    
-    permission_classes = [IsAuthenticated]
-    
-    
-    @swagger_auto_schema(
-        tags=['Recipe Save'],
-        operation_summary="Get a recipe report by ID",
-        operation_description="Get a recipe report by ID for the authenticated user.",
-        manual_parameters=[
-            openapi.Parameter('page', openapi.IN_QUERY, type=openapi.TYPE_INTEGER, description="The page number to retrieve. Defaults to 1.", required=False),
-            openapi.Parameter('page_size', openapi.IN_QUERY, type=openapi.TYPE_INTEGER, description="The number of recipes per page. Must be one of [5, 10, 20, 40]. Defaults to 5.", required=False),
-            openapi.Parameter('user_id', openapi.IN_QUERY, type=openapi.TYPE_INTEGER, description="The ID of the user to retrieve saved recipes for. If not provided, it will be the authenticated user.", required=False),
-        ],
-        responses={
-            200: openapi.Response(description='A paginated list of saved recipes.', schema=ListResponseSerializer),
-            400: openapi.Response(description='Bad request. The provided page does not exist or other parameter issues.', schema=ErrorResponseSerializer),
-        }
-    )
-    def get(self,request):
-        """
-        Get a paginated list of saved recipes.
-
-        :param page: The page number to retrieve. Defaults to 1.
-        :param page_size: The number of recipes per page. Must be one of [5, 10, 20, 40]. Defaults to 5.
-        :param user_id: The ID of the user to retrieve saved recipes for. If not provided, it will be the authenticated user.
-
-        :return: A paginated list of saved recipes.
-        :rtype: dict
-        """
-        # Get user auth id
-        user = request.user
-
-        # Get args
-        page = int(request.GET.get('page', 1))
-        page_size = int(request.GET.get('page_size', 5))
-        user_id = request.GET.get('user_id')
-        
-        
-        # Query building
-        if user_id:
-            
-            try:
-                user_instance = User.objects.get(id=user_id)
-            except User.DoesNotExist:
-                return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.MISSING_MODEL.value,message="Recipe Report couldn't be found by this id.").data,status=status.HTTP_400_BAD_REQUEST)
-            
-            
-            query = user_instance.saved_recipes.all()
-            
-        else:
-            
-            # Query building
-            query = user.saved_recipes.all()
-            
-
-        # Paginate the results
-        paginator = Paginator(query, page_size)
-
-        # Get the requested page
-        try:
-            records_page = paginator.page(page)
-        except Exception:
-            return Response(ErrorResponseSerializer.from_dict({"exception":"Page does not exist."}).data, status=status.HTTP_400_BAD_REQUEST)
-
-        return Response(
-            ListResponseSerializer.build_(request,page, paginator, serializer=SimpleRecipeSerializer(records_page, many=True,context={'user':user}), endpoint_name="api_calendar_list").data,
-            status=status.HTTP_200_OK
-        )
-    
-    @swagger_auto_schema(
-        tags=['Recipe Save'],
-        operation_summary="Get a recipe report by ID",
-        operation_description="Get a recipe report by ID for the authenticated user.",
-        manual_parameters=[
-            openapi.Parameter(
-                'id',
-                openapi.IN_QUERY,
-                description="The ID of the recipe report to retrieve.",
-                type=openapi.TYPE_INTEGER,
-                required=True
-            ),
-        ],
-        responses={
-            status.HTTP_200_OK: openapi.Response(
-                description='The retrieved recipe report data.',
-                schema=RecipeReportSerializer
-            ),
-            status.HTTP_400_BAD_REQUEST: openapi.Response(
-                description='Bad request. The provided ID is not valid, or other parameter issues.',
-                schema=ErrorResponseSerializer
-            ),
-        }
-    )
+    @swagger_auto_schema(tags=['Recipe Like'], operation_summary="Like a recipe", manual_parameters=[_id_param('id', "Recipe ID.")],
+                         responses={201: RecipeSerializer, 400: ErrorResponseSerializer, 404: ErrorResponseSerializer})
     def post(self, request):
-        
-        # Get user authed
         user = request.user
-        
-        # Get args
-        id = request.GET.get('id')
 
-        # Validate args
-        if not id:
-            return Response(ErrorResponseSerializer.from_params(type=ERROR_TYPES.ARGS.value,message="Missing param Id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Validate User
-        
-        if user.type == User.UserType.PREMIUM:
-            if user.saved_recipes.all().count() >= MAX_USER_PREMIUM_SAVED_RECIPES:
-                return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.RESOURCE_LIMIT.value,message=f"You can only save {MAX_USER_PREMIUM_SAVED_RECIPES} recipes.").data,status=status.HTTP_400_BAD_REQUEST)
-        else:
-            if user.saved_recipes.all().count() >= MAX_USER_NORMAL_SAVED_RECIPES:
-                return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.RESOURCE_LIMIT.value,message="You can only save {MAX_USER_NORMAL_SAVED_RECIPES} recipes.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Get Instance
-        try:
-            instance = Recipe.objects.get(id=id)
-        except Recipe.DoesNotExist:
-            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.MISSING_MODEL.value,message="Recipe couldn't be found by this id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Increment likes ( TODO idk if a many to many relation would be usefull to confirm likes )
+        recipe_id, error = _int_param(request, 'id')
+        if error:
+            return error
+
+        instance = _get_visible_recipe(user, recipe_id)
+        instance.users_liked.add(user)
+
+        instance = Recipe.objects.with_stats(user).get(pk=instance.pk)
+        return Response(RecipeSerializer(instance, context={'user': user}).data, status=status.HTTP_201_CREATED)
+
+    @swagger_auto_schema(tags=['Recipe Like'], operation_summary="Unlike a recipe", manual_parameters=[_id_param('id', "Recipe ID.")],
+                         responses={200: RecipeSerializer, 400: ErrorResponseSerializer, 404: ErrorResponseSerializer})
+    def delete(self, request):
+        user = request.user
+
+        recipe_id, error = _int_param(request, 'id')
+        if error:
+            return error
+
+        instance = get_object_or_404(Recipe, id=recipe_id)
+        instance.users_liked.remove(user)
+
+        instance = Recipe.objects.with_stats(user).get(pk=instance.pk)
+        return Response(RecipeSerializer(instance, context={'user': user}).data, status=status.HTTP_200_OK)
+
+
+class RecipesSavedView(APIView):
+
+    permission_classes = [IsAuthenticated]
+
+    @swagger_auto_schema(tags=['Recipe Save'], operation_summary="List saved recipes", manual_parameters=USER_LIST_PARAMETERS,
+                         responses={200: ListResponseSerializer, 400: ErrorResponseSerializer, 403: ErrorResponseSerializer, 404: ErrorResponseSerializer})
+    def get(self, request):
+        user = request.user
+
+        owner, error = _profile_owner(request)
+        if error:
+            return error
+
+        query = _apply_search(_visible_recipes(user).filter(users_saved=owner), request)
+
+        return paginated_response(request, query.with_stats(user), SimpleRecipeSerializer, context={'user': user})
+
+    @swagger_auto_schema(tags=['Recipe Save'], operation_summary="Save a recipe", manual_parameters=[_id_param('id', "Recipe ID.")],
+                         responses={201: RecipeSerializer, 400: ErrorResponseSerializer, 404: ErrorResponseSerializer})
+    def post(self, request):
+        user = request.user
+
+        recipe_id, error = _int_param(request, 'id')
+        if error:
+            return error
+
+        limit = MAX_USER_PREMIUM_SAVED_RECIPES if user.type == User.UserType.PREMIUM else MAX_USER_NORMAL_SAVED_RECIPES
+        if user.saved_recipes.count() >= limit:
+            return error_response(ERROR_TYPES.RESOURCE_LIMIT.value, f"You can only save {limit} recipes.")
+
+        instance = _get_visible_recipe(user, recipe_id)
         instance.users_saved.add(user)
-        # Save model
-        instance.save()
 
-        return Response(RecipeSerializer(instance,context={'user':user}).data,status=status.HTTP_201_CREATED)
+        instance = Recipe.objects.with_stats(user).get(pk=instance.pk)
+        return Response(RecipeSerializer(instance, context={'user': user}).data, status=status.HTTP_201_CREATED)
 
-    
-    @swagger_auto_schema(
-        tags=['Recipe Save'],
-        operation_summary="Get a recipe report by ID",
-        operation_description="Get a recipe report by ID for the authenticated user.",
-        manual_parameters=[
-            openapi.Parameter(
-                'id',
-                openapi.IN_QUERY,
-                description="The ID of the recipe report to retrieve.",
-                type=openapi.TYPE_INTEGER,
-                required=True
-            ),
-        ],
-        responses={
-            200: openapi.Response(
-                description='The retrieved recipe report data.',
-                schema=RecipeReportSerializer
-            ),
-            400: openapi.Response(
-                description='Bad request. The provided ID is not valid, or other parameter issues.',
-                schema=ErrorResponseSerializer
-            ),
-        }
-    )
-    def delete(self,request):
-        
-        # Get user authed
+    @swagger_auto_schema(tags=['Recipe Save'], operation_summary="Unsave a recipe", manual_parameters=[_id_param('id', "Recipe ID.")],
+                         responses={200: RecipeSerializer, 400: ErrorResponseSerializer, 404: ErrorResponseSerializer})
+    def delete(self, request):
         user = request.user
-        
-        # Get args
-        id = request.GET.get('id')
 
-        # Validate args
-        if not id:
-            return Response(ErrorResponseSerializer.from_params(type=ERROR_TYPES.ARGS.value,message="Missing param Id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Get Instance
-        try:
-            instance = Recipe.objects.get(id=id)
-        except Recipe.DoesNotExist:
-            return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.MISSING_MODEL.value,message="Recipe couldn't be found by this id.").data,status=status.HTTP_400_BAD_REQUEST)
-        
-        # Increment likes ( TODO idk if a many to many relation would be usefull to confirm likes )
+        recipe_id, error = _int_param(request, 'id')
+        if error:
+            return error
+
+        instance = get_object_or_404(Recipe, id=recipe_id)
         instance.users_saved.remove(user)
-        # Save model
-        instance.save()
 
-        return Response(RecipeSerializer(instance,context={'user':user}).data,status=status.HTTP_200_OK)
- 
-#   All users should have access to all created recipes (on Frontend local memory)
+        instance = Recipe.objects.with_stats(user).get(pk=instance.pk)
+        return Response(RecipeSerializer(instance, context={'user': user}).data, status=status.HTTP_200_OK)
+
 
 class RecipesCreatedView(APIView):
-    
-    permission_classes = [IsAuthenticated]   
-    @swagger_auto_schema(
-        tags=['Recipe Creates'],
-        operation_summary="Get recipes created by the authenticated user",
-        operation_description="Get a paginated list of recipes created by the authenticated user. The results can be filtered and paginated using query parameters.",
-        manual_parameters=[
-            openapi.Parameter(
-                'page',
-                openapi.IN_QUERY,
-                description="The page number to retrieve. Defaults to 1.",
-                type=openapi.TYPE_INTEGER,
-                required=False
-            ),
-            openapi.Parameter(
-                'page_size',
-                openapi.IN_QUERY,
-                description="The number of recipes per page. Must be one of [5, 10, 20, 40]. Defaults to 5.",
-                type=openapi.TYPE_INTEGER,
-                required=False
-            ),
-            openapi.Parameter(
-                'user_id',
-                openapi.IN_QUERY,
-                description="The ID of the user to retrieve recipes for. If not provided, it will be the authenticated user.",
-                type=openapi.TYPE_INTEGER,
-                required=False
-            ),
-        ],
-        responses={
-            200: openapi.Response(
-                description='A paginated list of recipes created by the authenticated user.',
-                schema=ListResponseSerializer
-            ),
-            400: openapi.Response(
-                description='Bad request. The provided page does not exist or other parameter issues.',
-                schema=ErrorResponseSerializer
-            ),
-        }
-    )
-    def get(self,request):
-        
-        # Get user auth
+
+    permission_classes = [IsAuthenticated]
+
+    @swagger_auto_schema(tags=['Recipe Creates'], operation_summary="List recipes created by a user", manual_parameters=USER_LIST_PARAMETERS,
+                         responses={200: ListResponseSerializer, 400: ErrorResponseSerializer, 403: ErrorResponseSerializer, 404: ErrorResponseSerializer})
+    def get(self, request):
         user = request.user
 
-        # Get args
-        page = int(request.GET.get('page', 1))
-        page_size = int(request.GET.get('page_size', 5))
-        user_id = request.GET.get('user_id')
-        
-        # Validate args
-        if user_id:
-            
-            # Get Instance
-            try:
-                user_instance = User.objects.get(id=user_id)
-            except User.DoesNotExist:
-                return Response(ErrorResponseSerializer.from_params(type = ERROR_TYPES.MISSING_MODEL.value,message="Recipe Report couldn't be found by this id.").data,status=status.HTTP_400_BAD_REQUEST)
-            
-            # Query building
-            query = user_instance.created_recipes.all()
-            
-        else:
-            
-            # Query building
-            query = user.created_recipes.all()
-            
+        owner, error = _profile_owner(request)
+        if error:
+            return error
 
-        # Paginate the results
-        paginator = Paginator(query, page_size)
+        query = _apply_search(_visible_recipes(user).filter(created_by=owner), request)
+        query = query.with_stats(user).prefetch_related('preparation', 'ingredients__ingredient').select_related('nutrition_information')
 
-        # Get the requested page
-        try:
-            records_page = paginator.page(page)
-        except Exception:
-            return Response(ErrorResponseSerializer.from_dict({"exception":"Page does not exist."}).data, status=status.HTTP_400_BAD_REQUEST)
-
-        return Response(
-            ListResponseSerializer.build_(request,page, paginator, serializer=RecipeSerializer(records_page, many=True), endpoint_name="api_recipes_created").data,
-            status=status.HTTP_200_OK
-        )
-
+        return paginated_response(request, query, RecipeSerializer, context={'user': user})
 
 
 class RecipeBackgroundView(APIView):
-    
-    permission_classes = [IsAuthenticated]  
-    
-    def get(self,request):
-        
-        # Get user auth
+
+    permission_classes = [IsAuthenticated]
+
+    @swagger_auto_schema(tags=['Recipe'], operation_summary="Your created and saved recipes (for offline use)", responses={200: RecipeBackgroundSerializer})
+    def get(self, request):
         user = request.user
-        
-        return Response(RecipeBackgroundSerializer(user, context={'user':user}).data,status=status.HTTP_200_OK)
+        return Response(RecipeBackgroundSerializer(user, context={'user': user}).data, status=status.HTTP_200_OK)

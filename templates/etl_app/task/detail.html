@@ -47,31 +47,31 @@
             <!-- Top Options -->
 
             <!-- Cancel -->
-            {% if can_cancel_task and instance.status == 'RUNNING' %}
-              <a href="{% url 'task_cancel' instance.id %}" class="btn btn-warning py-1">Cancel</a>
+            {% if perms.etl_app.can_cancel_task and instance.status == 'RUNNING' %}
+              <a data-method="post" href="{% url 'task_cancel' instance.id %}" class="btn btn-warning py-1">Cancel</a>
             {% endif %}
 
             <!-- Restart Task -->
-            {% if can_restart_task and instance.status != 'RUNNING' %}
-              <a href="{% url 'task_restart' instance.id %}" class="btn btn-success py-1">Restart</a>
+            {% if perms.etl_app.can_restart_task and instance.status != 'RUNNING' %}
+              <a data-method="post" href="{% url 'task_restart' instance.id %}" class="btn btn-success py-1">Restart</a>
             {% endif %}
 
             <!-- Enable/Disable Job -->
-            {% if can_pause_task and instance.status == 'RUNNING' %}
-              <a href="{% url 'task_pause' instance.id %}" class="btn btn-warning py-1">Pause</a>
+            {% if perms.etl_app.can_pause_task and instance.status == 'RUNNING' %}
+              <a data-method="post" href="{% url 'task_pause' instance.id %}" class="btn btn-warning py-1">Pause</a>
             {% endif %}
-            {% if can_resume_task and instance.status == 'PAUSED' %}
-              <a href="{% url 'task_resume' instance.id %}" class="btn btn-success py-1">Resume</a>
+            {% if perms.etl_app.can_resume_task and instance.status == 'PAUSED' %}
+              <a data-method="post" href="{% url 'task_resume' instance.id %}" class="btn btn-success py-1">Resume</a>
             {% endif %}
 
             <!-- Edit Task -->
-            {% if can_edit_task %}
+            {% if perms.etl_app.can_edit_task %}
               <a href="{% url 'task_edit' instance.id %}" class="btn btn-info py-1">Edit</a>
             {% endif %}
 
             <!-- Delete Job -->
-            {% if can_delete_task %}
-              <a href="{% url 'task_delete' instance.id %}" class="btn btn-danger py-1">Delete</a>
+            {% if perms.etl_app.can_delete_task %}
+              <a data-method="post" href="{% url 'task_delete' instance.id %}" class="btn btn-danger py-1">Delete</a>
             {% endif %}
           </div>
         </div>
@@ -330,7 +330,7 @@
 
           <!-- Log Body -->
           <div class="card-body" id="log-body" style="overflow: auto;">
-            <div id="log-container">{{ log|safe }}</div>
+            <div id="log-container">{{ log|safe }}</div>{# log is escaped server-side by tail_colored_log #}
           </div>
 
           <!-- Log Pagination -->

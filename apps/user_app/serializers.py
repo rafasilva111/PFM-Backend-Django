@@ -1,28 +1,21 @@
 from rest_framework import serializers
-from rest_framework_simplejwt.serializers import TokenRefreshSerializer
 
 from django.contrib.auth.hashers import make_password
+from django.contrib.auth.password_validation import validate_password as django_validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.utils import timezone
-from datetime import datetime
-from pytz import  timezone as pytz_timezone,utc
-from .models import User
+from pytz import timezone as pytz_timezone, utc
+from .models import User, Goal, FollowRequest
 from .constants import USER_MAX_WEIGHT,USER_MIN_WEIGHT,USER_MIN_HEIGHT,USER_MAX_HEIGHT,STRING_USER_BIRTHDATE_PAST_ERROR,STRING_USER_BIRTHDATE_YOUNG_ERROR
-from django.conf import settings
 
 
-class CustomDateFormatField(serializers.DateField):
-    def to_internal_value(self, value):
-        try:
-            # Parse the input value using the custom format
-            date_obj = datetime.strptime(value, '%d/%m/%Y')
-            return date_obj
-        except ValueError:
-            raise serializers.ValidationError("Invalid date format. Please use the format 'DD/MM/YYYY'.")
-
-##
-#   Company
-#
-
+def _check_password_strength(password, user=None):
+    """Run Django's AUTH_PASSWORD_VALIDATORS and turn failures into a serializer error."""
+    try:
+        django_validate_password(password, user=user)
+    except DjangoValidationError as e:
+        raise serializers.ValidationError(list(e.messages))
+    return password
 
 
 ##
@@ -30,7 +23,15 @@ class CustomDateFormatField(serializers.DateField):
 #
 
 class UserSerializer(serializers.ModelSerializer):
-        
+    """
+    The authenticated user's own profile (registration and ``GET /auth``).
+
+    Never return it for anyone else: it contains email and health data. Use
+    ``UserSimpleSerializer`` for other users.
+    """
+
+    age = serializers.SerializerMethodField()
+
     class Meta:
         model = User
         fields = [
@@ -38,20 +39,20 @@ class UserSerializer(serializers.ModelSerializer):
             'user_portion', 'created_at', 'fmc_token', 'activity_level', 'height', 'weight',
             'age', 'profile_type', 'type', 'sex','verified','password','follows_c','followers_c'
         ]
-        
-        
-        read_only_fields = ['id', 'verified', 'type', 'age', 'created_date']
+
+        # Account type, verification and counters are managed by the server only.
+        read_only_fields = ['id', 'verified', 'type', 'created_at', 'follows_c', 'followers_c']
         extra_kwargs = {
             'password': {'write_only': True},
+            # The FCM token is set by the client but never echoed back.
+            'fmc_token': {'write_only': True},
         }
 
     def get_age(self, obj):
-        if obj.birth_date:
-            today = timezone.now().date()
-            age = today.year - obj.birth_date.year - ((today.month, today.day) < (obj.birth_date.month, obj.birth_date.day))
-            return age
-        else:
-            return 0
+        return obj.age
+
+    def validate_password(self, value):
+        return _check_password_strength(value)
 
     def validate_weight(self, value):
         if value and not USER_MAX_WEIGHT >= value >= USER_MIN_WEIGHT:
@@ -101,40 +102,35 @@ class UserSimpleSerializer(serializers.ModelSerializer):
         model = User
         fields = ['id','name','description','profile_type','verified','image','type','follows_c','followers_c']
 
-class UserProfileSerializer(serializers.ModelSerializer):
-    
-    recipes_created = serializers.SerializerMethodField()
-    
-    class Meta:
-        model = User
-        fields = ['id','name','username','description','image','profile_type','user_type','follows_c','followers_c','recipes_created']   
-        
-        
-    def get_recipes_created(self, obj):
-
-        return obj.created_recipes.count()    
-
 class UserPatchSerializer(UserSerializer):
+    """
+    Explicit allow-list of the fields a user may change on their own account.
+    Account type, verification and counters are deliberately not writable.
+    """
     old_password = serializers.CharField(write_only=True, required=False)
-    
+
     class Meta:
         model = User
         fields = [
-            'name', 'username', 'description', 'image','old_password','password' ,'age','birth_date',
-            'user_portion', 'fmc_token', 'activity_level', 'height', 'weight', 'type', 'sex'
+            'name', 'username', 'description', 'image', 'old_password', 'password', 'age', 'birth_date',
+            'user_portion', 'fmc_token', 'activity_level', 'height', 'weight', 'sex', 'profile_type'
         ]
-        read_only_fields = ['age', 'birth_date']
-    
+        read_only_fields = ['birth_date']
+        extra_kwargs = {
+            'password': {'write_only': True},
+            'fmc_token': {'write_only': True},
+        }
+
     def validate(self, data):
 
         #                   incoming_fields - expected_fields
         unknown_keys = set(self.initial_data.keys()) - set(self.fields.keys())
         if unknown_keys:
-            raise serializers.ValidationError(unknown_keys)
-        
-        if 'password' in self.initial_data and not 'old_password':
-            raise serializers.ValidationError("Missing old_password, to update current password.")
-        
+            raise serializers.ValidationError({key: ["This field can't be changed."] for key in unknown_keys})
+
+        if 'password' in self.initial_data and 'old_password' not in self.initial_data:
+            raise serializers.ValidationError({'old_password': ["Missing old_password, to update current password."]})
+
         return data
 
 ##
@@ -145,25 +141,17 @@ class UserPatchSerializer(UserSerializer):
 #   Goal
 #
 
-from apps.user_app.models import Goal
+class GoalSerializer(serializers.ModelSerializer):
 
-class GoalSerializer(UserSerializer):
-    
-    user = UserSimpleSerializer(required = False)
-    
+    user = UserSimpleSerializer(read_only=True)
+
     class Meta:
         model = Goal
         fields = '__all__'
-        read_only_fields = ['user']
-    
+        read_only_fields = ['user', 'created_at', 'updated_at', 'deleted_at']
+
     def create(self, validated_data):
-        if 'user' in self.context:
-            user = self.context['user']
-            goal = Goal.objects.create(user=user, **validated_data)
-            return goal
-        
-        goal = Goal.objects.create(**validated_data)
-        return goal
+        return Goal.objects.create(user=self.context['user'], **validated_data)
 
 class IdealWeightSerializer(serializers.Serializer):
     ideial_weigh_lower_limit = serializers.FloatField(required = True)
@@ -183,17 +171,13 @@ class IdealWeightSerializer(serializers.Serializer):
 #   Follows
 #
 
-from apps.user_app.models import FollowRequest
-
 class UserToFollowSerializer(serializers.Serializer):
     follower = serializers.BooleanField(default = False)
     request_sent = serializers.BooleanField(default = False)
     user = UserSimpleSerializer(required = True)
     
     def to_representation(self, instance):
-        # Assume `instance` is the item object
-        # Extract required fields
-        print(instance)
+        # ``instance`` is a User annotated with request_sent / follower
         representation = super().to_representation({
             'user': instance,  
             'request_sent': instance.request_sent,
@@ -201,13 +185,12 @@ class UserToFollowSerializer(serializers.Serializer):
         })
         return representation
     
-class FollowRequestSerializer(UserSerializer):
-    follower = UserSimpleSerializer(required= True)
-    followed = UserSimpleSerializer(required = True)
-    is_follow = serializers.BooleanField(default = False)
-    request_sent = serializers.BooleanField(default = False)
-    
+class FollowRequestSerializer(serializers.ModelSerializer):
+    follower = UserSimpleSerializer(read_only=True)
+    followed = UserSimpleSerializer(read_only=True)
+    request_sent = serializers.BooleanField(read_only=True, default=False)
+
     class Meta:
         model = FollowRequest
-        fields = '__all__'
+        fields = ['id', 'follower', 'followed', 'request_sent', 'created_at']
       

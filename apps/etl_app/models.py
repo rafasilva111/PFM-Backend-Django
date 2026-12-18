@@ -3,20 +3,22 @@
 ##
 
 import os
-import shutil
+
 ## Django
-from django.db import models
+import uuid
+
+from django.db import models, transaction
 from django.utils import timezone
 from django.contrib.contenttypes.models import ContentType
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.utils.timesince import timesince
 
+
 ## Celery
 from celery.result import AsyncResult
-from celery.app.control import Control
 
 ## Django Celery Beat
-from django_celery_beat.models import CrontabSchedule, PeriodicTask, IntervalSchedule
+from django_celery_beat.models import PeriodicTask
 from django.conf import settings
 
 ### App-specific imports
@@ -24,7 +26,6 @@ from django.conf import settings
 ## Models
 from apps.common.models import BaseModel
 from apps.user_app.models import Company,User
-from apps.etl_app.worker_signals import stop_thread_event
 
 ## Tasks and Functions
 from apps.common.models import ProcessType
@@ -32,7 +33,6 @@ from apps.etl_app.tasks import _launch_task, _launch_job
 from config.celery import app
 
 # Third-party imports
-from multiselectfield import MultiSelectField
 
 ### Models
 
@@ -312,8 +312,8 @@ class Job(BaseTask):
             ("can_edit_job", "Can edit Job"),
             
             ("can_force_start_job", "Can force start Job"),
-            ("can_enable_job", "Can pause Job"),
-            ("can_disable_job", "Can resume Job"),
+            ("can_enable_job", "Can enable Job"),
+            ("can_disable_job", "Can disable Job"),
             ("can_delete_job", "Can delete Job"),
         ]
     
@@ -327,7 +327,8 @@ class Job(BaseTask):
         return False
     
     def force_start(self):
-        _launch_job(self.id, force_start=True)
+        """Queue the job on the worker; never run scheduling inside the HTTP request."""
+        _launch_job.delay(self.id, force_start=True)
     
     def delete(self, *args, **kwargs):
         """
@@ -508,9 +509,38 @@ class Task(BaseTask):
         max_length=10,
         choices=Status.choices,
         default=Status.WAITING,
+        db_index=True,
     )
-    
-    
+
+    # Fields that the web process and the worker both write. A plain save() on an
+    # existing task never writes them (so a stale in-memory copy can't overwrite a
+    # status change made by the other process); change them with _set_state().
+    CONTROL_FIELDS = ('status', 'celery_task_id', 'started_at', 'finished_at', 'paused_at', 'resumed_at', 'duration')
+
+    def save(self, *args, **kwargs):
+        if kwargs.get('update_fields') is None and not self._state.adding and self.pk:
+            kwargs['update_fields'] = [
+                f.name for f in self._meta.concrete_fields
+                if not f.primary_key and f.name not in self.CONTROL_FIELDS
+            ]
+        return super().save(*args, **kwargs)
+
+    def _set_state(self, only_if_status=None, **fields):
+        """
+        Atomically write control fields with an UPDATE (optionally only when the row
+        is still in one of ``only_if_status``) and mirror them on this instance.
+        Returns True if the row was updated.
+        """
+        query = Task.objects.filter(pk=self.pk)
+        if only_if_status is not None:
+            query = query.filter(status__in=only_if_status)
+        updated = query.update(**fields) > 0
+        if updated:
+            for name, value in fields.items():
+                setattr(self, name, value)
+        return updated
+
+
     @property
     def started_run_humanized(self):
         """
@@ -566,6 +596,9 @@ class Task(BaseTask):
     
     
     class Meta:
+        indexes = [
+            models.Index(fields=['created_at'], name='task_created_at_idx'),
+        ]
         permissions = [
             ("can_view_task", "Can view Task's details"),
             ("can_view_tasks", "Can view Tasks list"),
@@ -597,21 +630,23 @@ class Task(BaseTask):
         else:
             return None
 
-    def launch(self, resume = False):
+    def launch(self, resume=False):
         """
-        Launches the task by setting its status and initiating a Celery task.
+        Mark the task WAITING and queue it on Celery. The Celery id is generated
+        and stored before the message is sent, so the worker and the reaper always
+        see it, and the message is only sent once the surrounding transaction commits.
         """
-        
-        self.status = Task.Status.WAITING
-        self.started_at = timezone.now()
-        self.save()
-        
+        now = timezone.now()
+
         if self.debug_mode:
+            self._set_state(status=Task.Status.WAITING, started_at=now)
             return _launch_task(self.id, resume)
-            # We dont save here otherwise we rollback the task
-        else:
-            self.celery_task_id = _launch_task.delay(self.id, resume).id
-            self.save()
+
+        celery_task_id = str(uuid.uuid4())
+        self._set_state(status=Task.Status.WAITING, started_at=now, celery_task_id=celery_task_id)
+        transaction.on_commit(
+            lambda: _launch_task.apply_async((self.id, resume), task_id=celery_task_id)
+        )
 
     def delete_issues(self):
         """
@@ -660,82 +695,66 @@ class Task(BaseTask):
         """
         Restarts the task by resetting and relaunching it.
         """
-
         self.__kill_current_celery_task()
-        
+
         # reset milestones
         self.links = 0
         self.items_processed = 0
         self.items_expected = 0
-        self.step = 0 
-        self.finished_at = None
-        
-        self.save()
+        self.step = 0
+        self.save(update_fields=['links', 'items_processed', 'items_expected', 'step'])
+        self._set_state(finished_at=None, duration=None)
+
         self.purge()
         self.launch()
-                
+
     def cancel(self):
         """
-        Cancels the task by revoking the Celery task and updating the status.
+        Cancel the task from outside the worker: revoke its Celery task (the worker
+        process quits its own browsers on SIGTERM, see worker_signals) and mark it CANCELED.
         """
-        # stop celery task
         self.__kill_current_celery_task()
-        # Additionally, kill any orphaned Firefox instances for Selenium tasks
-        from apps.etl_app.tasks import kill_orphaned_firefox
-        kill_orphaned_firefox.delay()
-        
-        self.status = Task.Status.CANCELED
-        self.finished_at = timezone.now()
-        self.save()
+        self._set_state(status=Task.Status.CANCELED, finished_at=timezone.now())
 
     def pause(self):
-        if self.status == Task.Status.RUNNING:
-            # stop celery task
-            self.paused_at = timezone.now()
-            self.status = Task.Status.PAUSED
-            self.save()
-            self.__die_gracefully()
+        if self._set_state(only_if_status=[Task.Status.RUNNING], status=Task.Status.PAUSED, paused_at=timezone.now()):
+            self.__kill_current_celery_task()
         else:
             logger.warning(f"Task {self.id} is not running. Cannot pause.")
 
     def resume(self):
-        
         if self.status == Task.Status.PAUSED:
-            self.resumed_at = timezone.now()
-            self.save()
+            self._set_state(resumed_at=timezone.now())
             self.launch(resume=True)
-            
+
     def change_status(self, status):
-        
+
         if status == Task.Status.PAUSED:
             self.pause()
         elif status == Task.Status.CANCELED:
             self.cancel()
         elif status == Task.Status.STOPPED:
-            self.stop()
+            self.pause()
         elif status == Task.Status.RUNNING or status == Task.Status.WAITING:
             self.restart()
         elif status == Task.Status.FINISHED:
             self.finish()
         elif status == Task.Status.FAILED:
             self.fail()
-        
-    
-    def finish(self, kill_celery_task=False):
-        self.finished_at = timezone.now()
-        self.status = Task.Status.FINISHED
-        
-        self.__calculate_duration()
-        self.__die_gracefully()
-        self.save()
-    
+
+    def finish(self):
+        """Called by the worker when the task completes. Never revokes itself."""
+        self.__complete(Task.Status.FINISHED)
+
     def fail(self):
-        self.finished_at = timezone.now()
-        self.status = Task.Status.FAILED
-        self.__calculate_duration()
-        self.__die_gracefully()
-        self.save()
-    
+        """Called by the worker when the task fails. Never revokes itself."""
+        self.__complete(Task.Status.FAILED)
+
+    def __complete(self, status):
+        finished_at = timezone.now()
+        duration = finished_at - self.started_at if self.started_at else None
+        self._set_state(status=status, finished_at=finished_at, duration=duration)
+
     def get_type_process_display(self):
         return f"{self.type} - {self.process}"
     
@@ -745,9 +764,9 @@ class Task(BaseTask):
         Increments the step of the task.
         """
         self.step += 1
-        self.save()
+        self.save(update_fields=['step'])
     
-    def increment_errors(self, logger, message, stack_trace=None):
+    def increment_errors(self, logger=None, message="", stack_trace=None):
         """
         Increments the error count of the task.
         """
@@ -756,11 +775,12 @@ class Task(BaseTask):
             message=message,
             stack_trace=stack_trace
         )
-        logger.error(message)
-        if stack_trace:
-            logger.error(stack_trace)
-        
-    def increment_warnings(self, logger, message, stack_trace=None):
+        if logger:
+            logger.error(message)
+            if stack_trace:
+                logger.error(stack_trace)
+            
+    def increment_warnings(self, logger=None, message="", stack_trace=None):
         """
         Increments the warning count of the task.
         """
@@ -769,11 +789,12 @@ class Task(BaseTask):
             message=message,
             stack_trace=stack_trace
         )
-        logger.warning(message)
-        if stack_trace:
-            logger.warning(stack_trace)
+        if logger:
+            logger.warning(message)
+            if stack_trace:
+                logger.warning(stack_trace)
     
-    def increment_infos(self, logger, message):
+    def increment_infos(self, logger=None, message="", stack_trace=None):
         """
         Increments the info count of the task.
         """
@@ -781,12 +802,12 @@ class Task(BaseTask):
             task=self,
             message=message
         )
+        
+        if logger:
+            logger.info(message)
+            if stack_trace:
+                logger.info(stack_trace)
     
-    def __die_gracefully(self):
-        """
-        Kills the task gracefully by revoking the Celery task and stopping threads.
-        """
-        self.__kill_current_celery_task()
     
     def __kill_current_celery_task(self):
         """
@@ -798,31 +819,6 @@ class Task(BaseTask):
             result.revoke(terminate=True, signal='SIGTERM')
         else:
             logger.warning(f"Task {self.id} does not have a Celery task ID. Cannot kill Celery task.")
-        
-    
-    def __calculate_duration(self):
-        """
-        Calculate the duration of the task.
-        """
-        
-        if self.finished_at:
-            self.duration = self.finished_at - self.started_at
-        else:
-            self.duration = None
-            
-    def kill_orphaned_firefox_instances(self):
-        """
-        Kills any orphaned Firefox instances for Selenium tasks.
-        """
-        from apps.etl_app.tasks import kill_orphaned_firefox
-        kill_orphaned_firefox.delay()
-        
-    def __kill_threads(self):
-        """ 
-        Kills any threads associated with this task.
-        """
-        stop_thread_event.set()
-        
-        print(f"stop_thread_event: {stop_thread_event.is_set()}")
+
 
 

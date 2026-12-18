@@ -1,5 +1,4 @@
 
-from enum import Enum
 from django.db import models
 
 class RecipeSortingTypes(models.TextChoices):

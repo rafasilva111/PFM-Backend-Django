@@ -1,6 +1,6 @@
 from apps.etl_app.etl.extract.ingredient.continente.main import __extract_continente_ingredients
 from apps.etl_app.models import ProcessType
-from apps.common.constants import COMPANY_CONTINENTE, COMPANY_PINGO_DOCE
+from apps.common.constants import COMPANY_CONTINENTE
 
 def _extract_ingredients(logger, task, resume):
     """

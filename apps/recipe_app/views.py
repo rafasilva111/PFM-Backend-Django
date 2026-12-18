@@ -15,29 +15,22 @@ from web_project import TemplateLayout
 
 from django.shortcuts import render,redirect,get_object_or_404
 from django.utils.decorators import method_decorator
+from apps.common.redirects import redirect_back
 from django.contrib.auth.decorators import login_required
-from django.views.decorators.http import require_GET, require_POST
-from django.views import View
+from django.views.decorators.http import require_POST
 from django.urls import reverse
 from django.core.paginator import Paginator
 from django.views.generic import TemplateView
-from django.core.exceptions import PermissionDenied
 from django.contrib.auth.mixins import PermissionRequiredMixin
 from django.contrib import messages
-from web_project import TemplateLayout
 
 from apps.user_app.models import User
-from apps.etl_app.forms import TaskForm
-from apps.etl_app.filters import TaskFilter
-from apps.etl_app.models import Task
 from apps.recipe_app.models import Recipe, RecipeReport, RecipeAuditLog
 from apps.recipe_app.filters import RecipeFilter, RecipeAuditLogFilter, RecipeAuditLogStatusHistoryFilter, RecipeReportFilter
 from apps.recipe_app.forms import RecipeReportForm
-from apps.common.constants import WEBSOCKET_URL   
 from django.contrib.auth.decorators import permission_required
-from firebase_admin import  storage
+from apps.common.functions import get_bucket
 
-from os import path
 
 
 
@@ -91,15 +84,6 @@ class RecipeTableView(PermissionRequiredMixin, TemplateView):
                 "filter": filter,
                 "total_count": paginator.count,
                 "page_obj": page_obj,
-                "can_view_recipe": self.request.user.has_perm(
-                    "recipe_app.can_view_recipe"
-                ),
-                "can_edit_recipe": self.request.user.has_perm(
-                    "recipe_app.can_edit_recipe"
-                ),
-                "can_delete_recipe": self.request.user.has_perm(
-                    "recipe_app.can_delete_recipe"
-                ),
             }
         )
         
@@ -126,7 +110,7 @@ class RecipeDetailView(PermissionRequiredMixin, TemplateView):
 
         ## Reference to the image file in Firebase Storage
         if instance.image:
-            bucket = storage.bucket()
+            bucket = get_bucket()
             blob = bucket.blob(instance.image)
             
             # Get the download URL
@@ -164,24 +148,6 @@ class RecipeDetailView(PermissionRequiredMixin, TemplateView):
                 "instance": instance,
                 "audit_log_filter": audit_log_filter,
                 "audit_log_page_obj": audit_log_page_obj,
-                "can_view_audit_log": self.request.user.has_perm(
-                    "recipe_app.can_view_audit_log"
-                ),
-                "can_accept_audit_log": self.request.user.has_perm(
-                    "recipe_app.can_accept_audit_log"
-                ),
-                "can_unaccept_audit_log": self.request.user.has_perm(
-                    "recipe_app.can_unaccept_audit_log"
-                ),
-                "can_review_audit_log": self.request.user.has_perm(
-                    "recipe_app.can_review_audit_log"
-                ),
-                "can_unreview_audit_log": self.request.user.has_perm(
-                    "recipe_app.can_unreview_audit_log"
-                ),
-                "can_delete_audit_log": self.request.user.has_perm(
-                    "recipe_app.can_delete_audit_log"
-                ),
                 "report_filter": report_filter,
                 "report_page_obj": report_page_obj,            
             }
@@ -191,7 +157,7 @@ class RecipeDetailView(PermissionRequiredMixin, TemplateView):
 
 
 @login_required
-@require_GET
+@require_POST
 @permission_required("recipe_app.can_delete_recipe",raise_exception=True)
 def recipe_delete(request, id):
     
@@ -237,24 +203,6 @@ class AuditLogTableView(PermissionRequiredMixin, TemplateView):
                 "filter": filter,
                 "total_count": paginator.count,
                 "page_obj": page_obj,
-                "can_view_audit_log": self.request.user.has_perm(
-                    "recipe_app.can_view_audit_log"
-                ),
-                "can_accept_audit_log": self.request.user.has_perm(
-                    "recipe_app.can_accept_audit_log"
-                ),
-                "can_unaccept_audit_log": self.request.user.has_perm(
-                    "recipe_app.can_unaccept_audit_log"
-                ),
-                "can_review_audit_log": self.request.user.has_perm(
-                    "recipe_app.can_review_audit_log"
-                ),
-                "can_unreview_audit_log": self.request.user.has_perm(
-                    "recipe_app.can_unreview_audit_log"
-                ),
-                "can_delete_audit_log": self.request.user.has_perm(
-                    "recipe_app.can_delete_audit_log"
-                ),
             }
         )
         
@@ -292,28 +240,13 @@ class AuditLogDetailView(PermissionRequiredMixin, TemplateView):
                 "filter": filter,
                 "total_count": paginator.count,
                 "page_obj": page_obj,
-                "can_accept_audit_log": self.request.user.has_perm(
-                    "recipe_app.can_accept_audit_log"
-                ),
-                "can_unaccept_audit_log": self.request.user.has_perm(
-                    "recipe_app.can_unaccept_audit_log"
-                ),
-                "can_review_audit_log": self.request.user.has_perm(
-                    "recipe_app.can_review_audit_log"
-                ),
-                "can_unreview_audit_log": self.request.user.has_perm(
-                    "recipe_app.can_unreview_audit_log"
-                ),
-                "can_delete_audit_log": self.request.user.has_perm(
-                    "recipe_app.can_delete_audit_log"
-                ),
             }
         )
         
         return context
     
 @login_required
-@require_GET
+@require_POST
 @permission_required("recipe_app.can_delete_audit_log",raise_exception=True)
 def audit_log_delete(request, id):
 
@@ -324,44 +257,44 @@ def audit_log_delete(request, id):
     except ValueError as e:
         messages.error(request, str(e))
         
-    return redirect(request.META.get('HTTP_REFERER', 'audit_logs'))
+    return redirect_back(request, 'audit_logs')
 
 @login_required
-@require_GET
+@require_POST
 @permission_required("recipe_app.can_accept_audit_log",raise_exception=True)
 def audit_log_accept(request, id):
 
 
     instance = get_object_or_404(RecipeAuditLog, id=id)
     instance.accept(changed_by=request.user)
-    return redirect(request.META.get('HTTP_REFERER', 'audit_logs'))
+    return redirect_back(request, 'audit_logs')
 
 @login_required
-@require_GET
+@require_POST
 @permission_required("recipe_app.can_unaccept_audit_log",raise_exception=True)
 def audit_log_unaccept(request, id):
 
     instance = get_object_or_404(RecipeAuditLog, id=id)
     instance.unaccept(changed_by=request.user)
-    return redirect(request.META.get('HTTP_REFERER', 'audit_logs'))
+    return redirect_back(request, 'audit_logs')
 
 @login_required
-@require_GET
+@require_POST
 @permission_required("recipe_app.can_review_audit_log",raise_exception=True)
 def audit_log_review(request, id):
 
     instance = get_object_or_404(RecipeAuditLog, id=id)
     instance.review(changed_by=request.user)
-    return redirect(request.META.get('HTTP_REFERER', 'audit_logs'))
+    return redirect_back(request, 'audit_logs')
 
 @login_required
-@require_GET
+@require_POST
 @permission_required("recipe_app.can_unreview_audit_log",raise_exception=True)
 def audit_log_unreview(request, id):
 
     instance = get_object_or_404(RecipeAuditLog, id=id)
     instance.unreview(changed_by=request.user)
-    return redirect(request.META.get('HTTP_REFERER', 'audit_logs'))
+    return redirect_back(request, 'audit_logs')
 
 
 ###
@@ -382,7 +315,6 @@ class RecipeReportTableView(PermissionRequiredMixin, TemplateView):
 
         # Retrieve and order all recipe reports
         records = RecipeReport.objects.all().order_by('-id')
-        record = list(records)
 
         # Filter by company for company users
         if self.request.user.type in [User.UserType.COMPANY_ADMIN, User.UserType.COMPANY_STAFF]:
@@ -409,21 +341,6 @@ class RecipeReportTableView(PermissionRequiredMixin, TemplateView):
                 "filter": filter,
                 "total_count": paginator.count,
                 "page_obj": page_obj,
-                "can_view_recipe_report": self.request.user.has_perm(
-                    "recipe_app.can_view_recipe_report"
-                ),
-                "can_create_recipe_report": self.request.user.has_perm(
-                    "recipe_app.can_create_recipe_report"
-                ),
-                "can_review_recipe_report": self.request.user.has_perm(
-                    "recipe_app.can_review_recipe_report"
-                ),
-                "can_unreview_recipe_report": self.request.user.has_perm(
-                    "recipe_app.can_unreview_recipe_report"
-                ),
-                "can_delete_recipe_report": self.request.user.has_perm(
-                    "recipe_app.can_delete_recipe_report"
-                ),
             }
         )
 
@@ -432,7 +349,7 @@ class RecipeReportTableView(PermissionRequiredMixin, TemplateView):
 @method_decorator(login_required, name='dispatch')
 class RecipeReportDetailView(PermissionRequiredMixin, TemplateView):
     template_name = 'recipe_app/report/report_detail.html'
-    permission_required = "task_app.can_view_recipe_report"
+    permission_required = "recipe_app.can_view_recipe_report"
     page_size = 10
 
     def get_context_data(self, **kwargs):
@@ -446,7 +363,7 @@ class RecipeReportDetailView(PermissionRequiredMixin, TemplateView):
 @method_decorator(login_required, name='dispatch')
 class RecipeReportCreateView(PermissionRequiredMixin, TemplateView):
     template_name = 'recipe_app/report/report_create.html'
-    permission_required = "task_app.can_create_recipe_report"
+    permission_required = "recipe_app.can_create_recipe_report"
     page_size = 10
 
     def get_context_data(self, **kwargs):
@@ -477,7 +394,7 @@ class RecipeReportCreateView(PermissionRequiredMixin, TemplateView):
         return render(request, self.template_name, context)
 
 @login_required
-@require_GET
+@require_POST
 @permission_required("recipe_app.can_delete_recipe_report",raise_exception=True)
 def recipe_report_delete(request, id):
     
@@ -486,20 +403,20 @@ def recipe_report_delete(request, id):
     return redirect('recipe_reports')
 
 @login_required
-@require_GET
+@require_POST
 @permission_required("recipe_app.can_review_recipe_report",raise_exception=True)
 def recipe_report_review(request, id):
 
     instance = get_object_or_404(RecipeReport, id=id)
     instance.review(reviewed_by=request.user)
-    return redirect(request.META.get('HTTP_REFERER', 'recipe_reports'))
+    return redirect_back(request, 'recipe_reports')
 
 @login_required
-@require_GET
+@require_POST
 @permission_required("recipe_app.can_unreview_recipe_report",raise_exception=True)
 def recipe_report_unreview(request, id):
 
     instance = get_object_or_404(RecipeReport, id=id)
     instance.unreview()
-    return redirect(request.META.get('HTTP_REFERER', 'recipe_reports'))
+    return redirect_back(request, 'recipe_reports')
 

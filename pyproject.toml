@@ -1,2 +1,23 @@
-[tool.pytest.ini_options]
-DJANGO_SETTINGS_MODULE = "config.settings"
+# pytest is configured in pytest.ini.
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+extend-exclude = ["venv", "**/migrations", "staticfiles", "docs", "src", "web_project", "apps/api/old_tests_ignore.py"]
+
+[tool.ruff.lint]
+# Gate: real bugs only (undefined names, unused/redefined imports, loop
+# closures, naive datetimes, security). Widen to E/S/DJ once the backlog is cleared.
+select = ["F", "B", "DTZ"]
+ignore = [
+    "F403", "F405",   # star imports in settings/tests; remove gradually
+    "B904",           # raise ... from err
+    "B006", "B008",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["F811", "F841", "B"]
+"**/test_*.py" = ["F811", "F841", "B"]
+# Unfinished: the ingredient load step expects an IngredientAuditLog model and
+# Ingredient fields (created_by, name, verified) that do not exist yet.
+"apps/etl_app/etl/load/ingredient/*.py" = ["F821"]

@@ -7,6 +7,7 @@
   <head>
     <title>{% block title %}{% endblock title %}</title>
     <meta charset="utf-8" />
+    <meta name="csrf-token" content="{{ csrf_token }}" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no, minimum-scale=1.0, maximum-scale=1.0" />
     <meta name="description" content="{% get_theme_variables 'template_description' %}" />
     <meta name="keywords" content="{% get_theme_variables 'template_keyword' %}" />
@@ -36,6 +37,27 @@
     {% endblock layout %}
 
     {% include "./partials/scripts.html" %}
+
+    <script>
+      // State-changing actions are POST-only (CSRF). Links marked data-method="post"
+      // submit a small form carrying the CSRF token instead of navigating with GET.
+      document.addEventListener("click", function (event) {
+        var link = event.target.closest('a[data-method="post"]');
+        if (!link) { return; }
+        event.preventDefault();
+        if (link.dataset.confirm && !window.confirm(link.dataset.confirm)) { return; }
+        var form = document.createElement("form");
+        form.method = "post";
+        form.action = link.getAttribute("href");
+        var token = document.createElement("input");
+        token.type = "hidden";
+        token.name = "csrfmiddlewaretoken";
+        token.value = document.querySelector('meta[name="csrf-token"]').getAttribute("content");
+        form.appendChild(token);
+        document.body.appendChild(form);
+        form.submit();
+      });
+    </script>
     
     <!--Vendors Javascript-->
     {% block vendor_js %} {% endblock vendor_js %}

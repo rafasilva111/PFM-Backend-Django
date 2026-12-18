@@ -1,8 +1,8 @@
 from apps.etl_app.etl.transform.ingredient.continente.main import __transform_continente_ingredients
 from apps.etl_app.models import ProcessType
-from apps.common.constants import COMPANY_CONTINENTE, COMPANY_PINGO_DOCE
+from apps.common.constants import COMPANY_CONTINENTE
 
-def _transform_ingridients(logger, task, resume):
+def _transform_ingredients(logger, task, resume):
     """
     Extract recipes for a given task based on the company's name and processes.
 
